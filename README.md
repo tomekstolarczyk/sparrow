@@ -1,6 +1,6 @@
 # sparrow 🐦
 
-Sparse matrix-vector and matrix–matrix multiplication (COO / CSR / CSC) in CUDA, benchmarked against cuSPARSE.
+Sparse matrix-vector and matrix-matrix multiplication (COO / CSR / CSC) in CUDA, benchmarked against cuSPARSE.
 
 ## Requirements
 
