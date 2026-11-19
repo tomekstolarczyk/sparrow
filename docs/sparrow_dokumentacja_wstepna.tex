@@ -1,0 +1,299 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[polish]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{itemsep=0pt, topsep=0pt, parsep=0pt}
+\titlespacing*{\section}{0pt}{1.6ex plus .5ex}{0.8ex}
+\titlespacing*{\subsection}{0pt}{1.2ex plus .3ex}{0.5ex}
+\sloppy
+\setlength{\parskip}{0.55\baselineskip}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\nnz}{\mathrm{nnz}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\kernel}[1]{\par\textbf{#1}\ }
+
+\begin{document}
+
+\begin{center}
+{\LARGE Mnożenie macierzy rzadkich na GPU (projekt 1.11)}\\[6pt]
+{\large\itshape Dokumentacja wstępna}\\[10pt]
+{\large Tomasz Stolarczyk}
+\end{center}
+\vspace{2pt}
+
+% ---------------------------------------------------------------
+\section{Problem}
+
+Celem projektu jest równoległa implementacja na GPU mnożenia macierzy rzadkiej
+przez wektor (SpMV, $y = Ax$) oraz przez macierz (SpMM, $C = AB$). Na każdy
+niezerowy element macierzy przypadają tylko dwie operacje (mnożenie i dodawanie),
+ale co najmniej trzy odczyty z pamięci (wartość, indeks kolumny i element
+wektora $x$). Operacja jest więc ograniczona przepustowością pamięci
+(\emph{memory-bound}), a nie mocą obliczeniową. Główny problem implementacyjny
+to podział pracy między wątki przy nieregularnych długościach wierszy oraz
+unikanie konfliktów zapisu do wyniku. Projekt opiera się na wykładach~[3],
+rozdziale o macierzach rzadkich w~[2], a przede wszystkim na pracy Bella
+i Garlanda~[1].
+
+% ---------------------------------------------------------------
+\section{Dane i pamięć}
+
+Indeksy mają typ \code{int} (4~B), wartości \code{float} (4~B). Macierz $A$ ma
+wymiary $n \times m$, a macierze $B$ i $C$ w SpMM mają $p$ kolumn.
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{@{}cl@{\qquad}cl@{}}
+$\nnz$ & liczba niezerowych elementów
+  & $c$ & kolumna macierzy $A$\\
+$e$ & pozycja elementu w \code{row}/\code{col}/\code{val}
+  & $j$ & kolumna macierzy $B$ i $C$\\
+$i$ & wiersz macierzy $A$ (oraz $y$ i $C$)
+  & $l$ & numer wątku w warpie ($0 \dots 31$)\\
+\end{tabular}
+\end{center}
+
+\vspace{-4pt}
+\begin{center}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{@{}L{2.1cm}L{2.6cm}L{2.5cm}L{1.6cm}Y@{}}
+\toprule
+\textbf{Dane} & \textbf{Tablice} & \textbf{Rozmiar} & \textbf{Pamięć} & \textbf{Uwagi}\\
+\midrule
+\textbf{Macierz $A$} & & & globalna
+    & duża, kopiowana raz, w kernelach tylko do odczytu; COO posortowane po wierszu\\
+\quad COO & \code{row[nnz]}\newline \code{col[nnz]}\newline \code{val[nnz]}
+  & $12\,\nnz$~B & & \\
+\quad CSR & \code{row\_ptr[n+1]}\newline \code{col[nnz]}\newline \code{val[nnz]}
+  & $8\,\nnz + 4(n+1)$~B & & \\
+\quad CSC & \code{col\_ptr[m+1]}\newline \code{row[nnz]}\newline \code{val[nnz]}
+  & $8\,\nnz + 4(m+1)$~B & & \\
+\midrule
+\textbf{Wektor $x$} & \code{x[m]} & $4m$~B & globalna\newline + cache
+  & tylko do odczytu; \code{x[c]} czytany przez każdy wiersz z niezerem
+    w kolumnie $c$ (odczyt rozproszony); w macierzach pasmowych sąsiednie
+    wiersze używają prawie tych samych elementów\\
+\midrule
+\textbf{Wektor wynikowy $y$} & \code{y[n]} & $4n$~B & globalna
+  & kopiowany na CPU; dla COO i CSC zerowany przed każdym uruchomieniem
+    (tam wyniki sumowane są przez \code{atomicAdd})\\
+\midrule
+\textbf{Macierz $B$} & \code{B[m$\cdot$p]} & $4mp$~B & globalna
+  & tylko do odczytu; wierszami (\emph{row-major}), więc 32 kolumny $j$
+    czytane przez warp leżą obok siebie; adres $cp + j$\\
+\midrule
+\textbf{Macierz wynikowa $C$} & \code{C[n$\cdot$p]} & $4np$~B & globalna
+  & kopiowana na CPU; wierszami, więc zapisy warpa są łączone; dla COO
+    i CSC zerowana jak $y$; adres $ip + j$\\
+\midrule
+\textbf{Suma częściowa} & zmienna lokalna & 4~B na wątek & rejestr
+  & prywatna dla wątku; w CSR vector sumy wątków warpa łączone przez
+    \code{\_\_shfl\_down\_sync}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{SoA.} Wiersze, kolumny i wartości leżą w osobnych tablicach, więc wątki
+czytające kolejne elementy trafiają w kolejne adresy (odczyt łączony). Tego samego
+układu wymaga cuSPARSE, a w CSR/CSC tablice i tak mają różne długości.
+
+\textbf{Adresy 64-bitowe.} Adresy w $B$ i $C$ liczone są w 64 bitach, bo przy
+dużych $n \cdot p$ liczba elementów może przekroczyć zakres \code{int}
+($\approx 2{,}1 \cdot 10^9$).
+
+\textbf{Pamięć współdzielona.} W SpMV każdy element $A$ używany jest raz, więc
+buforowanie go nie zmniejsza liczby odczytów z pamięci globalnej. W SpMM element $A$
+używany jest $p$ razy, ale w CSR czyta go cały warp w tej samej chwili (jeden odczyt
+dla 32 wątków). Wielokrotne odczyty $x$ i wierszy $B$ przejmuje cache. Pamięć
+współdzielona przewidziana jest dopiero w optymalizacjach.
+
+\newpage
+% ---------------------------------------------------------------
+\section{Podział pracy i kernele}
+
+SpMV w czterech wariantach (COO, CSR scalar, CSR vector, CSC) i SpMM w trzech
+formatach; nazwy wariantów CSR pochodzą z~[1]. Wszystkie kernele używają bloków
+po 256 wątków (8 pełnych warpów; wartość do strojenia), liczba bloków zaokrąglana
+jest w górę, a nadmiarowe wątki ostatniego bloku nic nie robią.
+
+\subsection*{SpMV}
+
+\kernel{COO:} 1 wątek na każdy niezerowy element. Wątek elementu $e$ czyta
+\code{row[e]}, \code{col[e]}, \code{val[e]}; sąsiednie wątki czytają sąsiednie adresy,
+więc odczyty są łączone. Kilka wątków pisze do tego samego $y_i$ (elementy jednego
+wiersza), więc zapis wymaga \code{atomicAdd(\&y[row[e]], val[e]$\cdot$x[col[e]])}.
+\begin{itemize}
+  \item Słaby punkt: przy długich wierszach wiele wątków czeka na zapis do tego samego
+        $y_i$ (optymalizacja: redukcja segmentowa w warpie~[1] i jeden \code{atomicAdd}
+        na fragment wiersza).
+  \item Uruchomienie: $\lceil \nnz/256 \rceil$ bloków.
+\end{itemize}
+
+\kernel{CSR scalar:} 1 wątek na każdy wiersz. Wątek wiersza $i$ przechodzi pętlą po
+pozycjach $e$ od \code{row\_ptr[i]} do \code{row\_ptr[i+1]}$\,-\,1$, sumuje
+\code{val[e]$\cdot$x[col[e]]} w rejestrze i na końcu jeden raz zapisuje $y_i$ -- bez
+\code{atomicAdd}, bo nikt inny do $y_i$ nie pisze.
+\begin{itemize}
+  \item Słaby punkt: sąsiednie wątki czytają w tym samym kroku odległe fragmenty
+        \code{col}/\code{val} (odczyty niełączone), a warp czeka na wątek
+        z najdłuższym wierszem (dywergencja).
+  \item Uruchomienie: $\lceil n/256 \rceil$ bloków.
+\end{itemize}
+
+\kernel{CSR vector:} 1 warp na każdy wiersz. Wątek $l$ warpa wiersza $i$ przetwarza
+pozycje $e = $ \code{row\_ptr[i]}$\,+\,l$, $+\,l+32$, \dots, więc warp czyta
+32 sąsiednie elementy naraz (odczyty łączone). Sumy częściowe 32 wątków łączone są
+przez \code{\_\_shfl\_down\_sync} w 5 krokach, a wątek $l = 0$ zapisuje $y_i$.
+\begin{itemize}
+  \item Słaby punkt: przy wierszach krótszych niż 32 elementy większość wątków
+        jest bezczynna.
+  \item Uruchomienie: 8 wierszy na blok, $\lceil n/8 \rceil$ bloków.
+\end{itemize}
+
+\kernel{CSC:} 1 wątek na każdą kolumnę. Wątek kolumny $c$ czyta $x_c$ raz, przechodzi
+po pozycjach $e$ od \code{col\_ptr[c]} do \code{col\_ptr[c+1]}$\,-\,1$ i dla każdej
+wykonuje \code{atomicAdd(\&y[row[e]], val[e]$\cdot$x[c])}.
+\begin{itemize}
+  \item Słaby punkt: zapisy rozproszone po wielu $y_i$, do których piszą też inne wątki.
+  \item Uruchomienie: $\lceil m/256 \rceil$ bloków.
+\end{itemize}
+
+\subsection*{SpMM}
+
+SpMM to $p$ niezależnych SpMV liczonych jednocześnie: zamiast \code{x[col[e]]}
+czytane jest \code{B[col[e]][j]}, a zamiast $y_i$ zapisywane $C_{ij}$; pętla
+wewnętrzna pozostaje taka sama.
+
+Wątki układane są w bloki $32 \times 8$. W CSR blok liczy fragment macierzy $C$
+o rozmiarze 8 wierszy na 32 kolumny: każdy wiersz fragmentu liczy jeden warp,
+a jego 32 wątki liczą 32 sąsiednie kolumny $j$. Dzięki temu warp czyta z $B$ i zapisuje
+do $C$ 32 elementy leżące obok siebie (odczyty i zapisy łączone). W COO i CSC jest
+tak samo, tylko 8 warpów bloku obsługuje 8 elementów lub 8 kolumn $A$ zamiast
+8 wierszy. Kafelki numerowane są jednym indeksem \code{blockIdx.x}, z którego kernel
+wylicza numer grupy wierszy (elementów, kolumn) $A$ i numer grupy kolumn $j$ (dzielenie
+z resztą), więc kształt macierzy nie jest ograniczony limitami wymiarów siatki.
+
+\kernel{COO:} 1 wątek na parę (element $e$, kolumna $j$). Wątek wykonuje
+\code{atomicAdd(\&C[row[e]][j], val[e]$\cdot$B[col[e]][j])}.
+\begin{itemize}
+  \item Słaby punkt: wiele wątków zapisuje do tego samego wiersza $C$, jak w COO SpMV.
+  \item Uruchomienie: 8 elementów $\times$ 32 kolumny na blok,
+        $\lceil \nnz/8 \rceil \times \lceil p/32 \rceil$ bloków.
+\end{itemize}
+
+\kernel{CSR:} 1 wątek na parę (wiersz $i$, kolumna $j$), czyli na jeden wynik $C_{ij}$.
+Wątek przechodzi pętlą po pozycjach $e$ wiersza $i$, sumuje
+\code{val[e]$\cdot$B[col[e]][j]} w rejestrze i zapisuje $C_{ij}$ bez \code{atomicAdd}.
+W każdym kroku wszystkie wątki warpa czytają ten sam \code{col[e]} i \code{val[e]}
+(jeden odczyt dla całego warpa).
+\begin{itemize}
+  \item Słaby punkt: osobny odczyt \code{col}/\code{val} w każdym kroku pętli.
+  \item Uruchomienie: 8 wierszy $\times$ 32 kolumny na blok,
+        $\lceil n/8 \rceil \times \lceil p/32 \rceil$ bloków.
+\end{itemize}
+
+\kernel{CSC:} 1 wątek na parę (kolumna $c$, kolumna $j$). Wątek czyta $B_{cj}$ raz,
+przechodzi po pozycjach $e$ kolumny $c$ i dla każdej wykonuje
+\code{atomicAdd(\&C[row[e]][j], val[e]$\cdot$B[c][j])}.
+\begin{itemize}
+  \item Słaby punkt: zapisy rozproszone i wymagające \code{atomicAdd}, jak w CSC SpMV.
+  \item Uruchomienie: 8 kolumn $A$ $\times$ 32 kolumny $C$ na blok,
+        $\lceil m/8 \rceil \times \lceil p/32 \rceil$ bloków.
+\end{itemize}
+
+Wskazane słabe punkty wyznaczają kolejne optymalizacje; każda będzie mierzona osobno.
+
+\newpage
+% ---------------------------------------------------------------
+\section{Przebieg obliczeń, transfery, synchronizacja i pomiary}
+
+\textbf{Wywołanie programu.} \code{./sparrow operation format matrix\_type n param p},
+np.\ \code{./sparrow spmv all banded 200000 2 0}, gdzie \code{param} to gęstość lub
+szerokość pasma, a \code{p} liczba kolumn $B$. Przy błędnym wywołaniu wypisywana jest
+poprawna składnia.
+
+\textbf{Planowany przebieg programu:}
+\begin{enumerate}
+  \item \textbf{Przygotowanie danych (host).} Macierz generowana jest w formacie COO
+        z ustalonym ziarnem losowania, bo w tym formacie najprościej dopisywać kolejne
+        trójki (wiersz, kolumna, wartość). Macierz losowa: każdy element niezerowy
+        z prawdopodobieństwem $d$, więc liczba niezer w wierszu losowana jest z rozkładu
+        dwumianowego $\mathcal{B}(m, d)$, a następnie tyle różnych kolumn; macierz
+        pasmowa: pełny pas $|i - j| \le k$. Losowane są też $x$ i $B$.
+  \item \textbf{Konwersje (host).} Z COO powstają CSR i CSC: zliczenie elementów
+        w każdym wierszu (kolumnie) i suma prefiksowa tych liczb daje \code{row\_ptr}
+        (\code{col\_ptr}). Konwersje wykonywane są na CPU; wersja na GPU (równoległe
+        zliczanie i scan) jest opcjonalnym rozszerzeniem na późniejszym etapie.
+        Na CPU liczony jest też wynik referencyjny do testów poprawności.
+  \item \textbf{Transfery.} Macierz $A$ (wszystkie trzy formaty), $x$ i $B$ kopiowane są
+        host $\to$ device jednorazowo, przed pomiarami.
+  \item \textbf{Pomiar kerneli.} Dla każdego wariantu: zerowanie wyniku (\code{cudaMemset},
+        dla COO i CSC), uruchomienie rozgrzewkowe, $R$ uruchomień między dwoma
+        \code{cudaEvent} (czas uśredniany), kopiowanie wyniku device $\to$ host i porównanie
+        z CPU z tolerancją względną (inna kolejność sumowania liczb \code{float}).
+  \item \textbf{cuSPARSE.} Tablice mają dokładnie układ wymagany przez cuSPARSE
+        (osobne tablice, indeksy 32-bitowe numerowane od zera), więc opisy macierzy
+        (\code{cusparseCreateCoo/Csr/Csc}) wskazują bezpośrednio na te same dane
+        w pamięci GPU, bez kopiowania. \code{cusparseSpMV} i \code{cusparseSpMM}
+        mierzone są tak samo jak własne kernele.
+\end{enumerate}
+
+\textbf{Synchronizacja.} Wszystkie operacje w jednym strumieniu, więc wykonują się
+w kolejności wywołania. Host synchronizuje się z GPU przez \code{cudaEventSynchronize}
+na końcu pomiaru oraz blokujące kopiowanie wyniku. Wewnątrz kerneli wątki nie czekają
+na siebie: każdy zapisuje własny wynik (CSR) albo używa \code{atomicAdd} (COO, CSC);
+jedyna współpraca to sumowanie w warpie przez \code{\_\_shfl\_down\_sync} (CSR vector).
+
+\textbf{Błędy.} Każde wywołanie CUDA sprawdzane jest makrem (po kernelu
+\code{cudaGetLastError} i synchronizacja); przy błędzie wypisywany jest komunikat,
+zwalniane są wszystkie zasoby GPU i program kończy działanie.
+
+\textbf{Metryki i zakres.} Osobno mierzone są generowanie, transfery i kernel.
+Metryki, jak w~[1]: GFLOP/s ($2\nnz/t$, w SpMM $2\nnz\,p/t$) oraz efektywna
+przepustowość (bajty przeczytane i zapisane przez kernel w czasie $t$) jako procent
+przepustowości teoretycznej karty (z \code{cudaDeviceGetAttribute}). Testy obejmują
+gęstość od ułamków procenta do kilku procent, szerokość pasma od 1 do kilkudziesięciu
+oraz rozmiary od $1000 \times 1000$ do macierzy znacznie większych niż cache L2.
+
+\textbf{Spodziewane wyniki:}
+\begin{itemize}
+  \item CSR vector szybszy od CSR scalar dla wierszy dłuższych niż 32 elementy,
+        wolniejszy dla krótkich (wąskie pasmo) -- sprawdzenie wniosków z~[1]
+        na współczesnym GPU.
+  \item COO i CSC wolniejsze od CSR, bo zapisy wymagają \code{atomicAdd}; CSC najwolniejsze.
+  \item Macierze pasmowe szybsze od losowych dzięki ponownemu użyciu $x$ w cache.
+  \item SpMM osiągnie wyższe GFLOP/s niż SpMV, bo każdy odczyt \code{col}/\code{val}
+        obsługuje $p$ kolumn naraz; spośród formatów SpMM najszybszy CSR (bez \code{atomicAdd}).
+  \item Kopiowanie $A$ na GPU dłuższe niż pojedyncze SpMV.
+\end{itemize}
+
+% ---------------------------------------------------------------
+\section*{Źródła}
+
+\begin{enumerate}[label={[\arabic*]}, leftmargin=*]
+  \item N.~Bell, M.~Garland, \emph{Implementing Sparse Matrix-Vector Multiplication
+        on Throughput-Oriented Processors}, Proceedings of SC'09, 2009.
+  \item W.~Hwu, D.~Kirk, I.~El~Hajj, \emph{Programming Massively Parallel Processors:
+        A~Hands-on Approach}, wyd.~5, Morgan Kaufmann, 2026, rozdz.~17
+        (\emph{Sparse matrix computation}).
+  \item K.~Kaczmarski, \emph{Procesory graficzne w zastosowaniach obliczeniowych},
+        materiały do wykładu, Wydział MiNI PW.
+\end{enumerate}
+
+\end{document}
