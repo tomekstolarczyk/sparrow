@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "generator.h"
 #include "matrix.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
@@ -18,30 +19,43 @@ static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and f
         }                                                                  \
     } while (0)
 
-static void printArray(const char* name, const std::vector<int>& a)
+// print a small COO matrix as a grid 
+static void printDense(const CooMatrix& coo)
 {
-    printf("%-8s= [", name);
-    for (size_t i = 0; i < a.size(); i++)
-        printf(i + 1 < a.size() ? "%d, " : "%d", a[i]);
-    printf("]\n");
+    std::vector<float> dense(static_cast<size_t>(coo.rows) * coo.cols, 0.0f);
+    for (int e = 0; e < coo.nnz(); e++)
+    {
+        dense[static_cast<size_t>(coo.row[e]) * coo.cols + coo.col[e]] = coo.val[e];
+    }
+
+    // printing
+    for (int i = 0; i < coo.rows; i++)
+    {
+        for (int c = 0; c < coo.cols; c++)
+        {
+            float v = dense[static_cast<size_t>(i) * coo.cols + c];
+            if (v == 0.0f)
+                printf("  .  ");
+            else
+                printf(" %.2f", v);
+        }
+        printf("\n");
+    }
+    printf("nnz = %d\n\n", coo.nnz());
 }
 
 int main()
 {
-    // temporary test
-    CooMatrix coo;
-    coo.rows = 3;
-    coo.cols = 3;
-    coo.row = {0, 1, 2, 2};
-    coo.col = {0, 2, 0, 2};
-    coo.val = {5, 3, 2, 4};
+    printf("random 8x10, density 0.3:\n");
+    printDense(generateRandom(8, 10, 0.3f, 42));
 
-    CsrMatrix csr = cooToCsr(coo);
-    printArray("row_ptr", csr.row_ptr);
-    printArray("col", csr.col);
+    printf("banded 8x8, half-width 1:\n");
+    printDense(generateBanded(8, 8, 1, 42));
 
-    CscMatrix csc = cooToCsc(coo);
-    printArray("col_ptr", csc.col_ptr);
-    printArray("row", csc.row);
+    // bigger one: only check that nnz is close to rows * cols * density
+    CooMatrix big = generateRandom(10000, 10000, 0.01f, 42);
+    printf("random 10000x10000, density 0.01: nnz = %d (expected about %d)\n",
+           big.nnz(), 10000 * 10000 / 100);
+
     return 0;
 }
