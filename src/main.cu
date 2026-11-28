@@ -1,6 +1,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "matrix.h"
+
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
 
@@ -16,15 +18,30 @@ static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and f
         }                                                                  \
     } while (0)
 
-__global__ void firstKernel()
+static void printArray(const char* name, const std::vector<int>& a)
 {
-    int index = threadIdx.x;
-    printf("%d\n", index);
+    printf("%-8s= [", name);
+    for (size_t i = 0; i < a.size(); i++)
+        printf(i + 1 < a.size() ? "%d, " : "%d", a[i]);
+    printf("]\n");
 }
 
 int main()
 {
-    firstKernel<<<1, 1000>>>();
-    CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaDeviceSynchronize());
+    // temporary test
+    CooMatrix coo;
+    coo.rows = 3;
+    coo.cols = 3;
+    coo.row = {0, 1, 2, 2};
+    coo.col = {0, 2, 0, 2};
+    coo.val = {5, 3, 2, 4};
+
+    CsrMatrix csr = cooToCsr(coo);
+    printArray("row_ptr", csr.row_ptr);
+    printArray("col", csr.col);
+
+    CscMatrix csc = cooToCsc(coo);
+    printArray("col_ptr", csc.col_ptr);
+    printArray("row", csc.row);
+    return 0;
 }

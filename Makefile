@@ -2,12 +2,14 @@ NVCC      ?= nvcc
 NVCCFLAGS := -O3 -std=c++17 -arch=native -lineinfo -Xcompiler -Wall,-Wextra
 
 TARGET := sparrow
-SRC    := src/main.cu
+SRC    := $(wildcard src/*.cu src/*.cpp)
+HDR    := $(wildcard src/*.h)
 
 all: $(TARGET)
 
-$(TARGET): $(SRC)
-	$(NVCC) $(NVCCFLAGS) -o $@ $^
+# nvcc compiles both .cu and plain .cpp files
+$(TARGET): $(SRC) $(HDR)
+	$(NVCC) $(NVCCFLAGS) -o $@ $(SRC)
 
 clean:
 	rm -f $(TARGET)
