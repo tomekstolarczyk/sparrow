@@ -2,9 +2,9 @@
 #include <cstdlib>
 
 #include "cpu.h"
-#include "cuda_check.h"
 #include "matrix.h"
 #include "matrix_market.h"
+#include "spmv_gpu.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
@@ -76,10 +76,14 @@ int main(int argc, char** argv)
     std::vector<float> absSum;
     spmvCpu(csr, x, y, absSum);
 
+    // the same on the GPU
+    std::vector<float> yGpu;
+    spmvCsrScalarGpu(csr, x, yGpu);
+
     printf("y = A x (first rows):\n");
     for (int i = 0; i < csr.rows && i < 10; i++)
     {
-        printf("  y[%d] = %g   (sum of |a*x| = %g)\n", i, y[i], absSum[i]);
+        printf("  y[%d]   CPU = %-12g GPU = %-12g (sum of |a*x| = %g)\n", i, y[i], yGpu[i], absSum[i]);
     }
 
     return 0;
