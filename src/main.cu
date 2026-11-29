@@ -2,23 +2,12 @@
 #include <cstdlib>
 
 #include "cpu.h"
+#include "cuda_check.h"
 #include "matrix.h"
 #include "matrix_market.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
-
-// check CUDA call outcome, if error then print what and where and end program
-#define CUDA_CHECK(call)                                                   \
-    do {                                                                   \
-        cudaError_t err_ = (call);                                         \
-        if (err_ != cudaSuccess) {                                         \
-            fprintf(stderr, "CUDA error %s at %s:%d: %s\n",                \
-                    cudaGetErrorName(err_), __FILE__, __LINE__,            \
-                    cudaGetErrorString(err_));                             \
-            exit(EXIT_FAILURE);                                            \
-        }                                                                  \
-    } while (0)
 
 // print a small COO matrix as a grid 
 static void printDense(const CooMatrix& coo)
