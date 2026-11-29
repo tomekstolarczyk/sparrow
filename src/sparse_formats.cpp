@@ -1,4 +1,4 @@
-#include "matrix.h"
+#include "sparse_formats.h"
 
 // Turns per-row (or per-column) counts into start positions
 static std::vector<int> countsToPointers(const std::vector<int>& count)

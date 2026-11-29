@@ -1,4 +1,4 @@
-#include "cpu.h"
+#include "spmv_cpu.h"
 
 #include <cmath>
 #include <cstdio>

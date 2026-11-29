@@ -1,6 +1,6 @@
 #pragma once
 
-#include "matrix.h"
+#include "sparse_formats.h"
 
 // Reads a sparse matrix from a text file in Matrix Market coordinate format:
 //   %%MatrixMarket matrix coordinate real general

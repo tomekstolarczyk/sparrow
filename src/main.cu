@@ -1,10 +1,10 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "cpu.h"
-#include "generator.h"
-#include "matrix.h"
-#include "matrix_market.h"
+#include "matrix_generator.h"
+#include "matrix_market_reader.h"
+#include "sparse_formats.h"
+#include "spmv_cpu.h"
 #include "spmv_gpu.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)

@@ -1,4 +1,4 @@
-#include "generator.h"
+#include "matrix_generator.h"
 
 #include <algorithm>
 #include <random>

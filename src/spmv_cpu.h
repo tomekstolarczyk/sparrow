@@ -2,7 +2,7 @@
 
 #include <vector>
 
-#include "matrix.h"
+#include "sparse_formats.h"
 
 // Reference y = A x on the CPU, used to check the GPU results and to compare times.
 void spmvCpu(const CsrMatrix& csr, const std::vector<float>& x, 

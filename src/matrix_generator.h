@@ -2,7 +2,7 @@
 
 #include <vector>
 
-#include "matrix.h"
+#include "sparse_formats.h"
 
 // Random test data. Values are drawn from [-1, 1). 
 
