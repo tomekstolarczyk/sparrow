@@ -2,6 +2,7 @@
 #include <cstdlib>
 
 #include "cpu.h"
+#include "generator.h"
 #include "matrix.h"
 #include "matrix_market.h"
 #include "spmv_gpu.h"
@@ -39,52 +40,73 @@ static void printDense(const CooMatrix& coo)
     printf("nnz = %d\n\n", coo.nnz());
 }
 
-// temporary: read a Matrix Market file and show it
-int main(int argc, char** argv)
+// relative tolerance of the GPU vs CPU comparison 
+static const float TOLERANCE = 1e-5f;
+
+// y = A x on the CPU and on the GPU for one matrix, then compares the results
+static bool testSpmv(const char* name, const CooMatrix& coo, const std::vector<float>& x)
 {
-    const char* path = (argc > 1) ? argv[1] : "data/example.mtx";
+    printf("%s: %d x %d, nnz = %d\n", name, coo.rows, coo.cols, coo.nnz());
 
-    CooMatrix coo;
-    if (!readMatrixMarket(path, coo))
-    {
-        return EXIT_FAILURE;
-    }
-
-    printf("%s: %d x %d, nnz = %d\n", path, coo.rows, coo.cols, coo.nnz());
-    if (coo.rows <= 20 && coo.cols <= 20)
-    {
-        printDense(coo);
-    }
-        
-    // CSR made from the sorted COO
     CsrMatrix csr = cooToCsr(coo);
-    printf("row_ptr (first rows):");
-    for (int i = 0; i <= csr.rows && i < 10; i++)
-    {
-        printf(" %d", csr.row_ptr[i]);
-    }
-    printf("\n");
 
-    // x = (1, 2, 3, ...), for data/example.mtx the result should be (-11, 6, 9.5, 0, 18)
-    std::vector<float> x(csr.cols);
-    for (int c = 0; c < csr.cols; c++)
-    {
-        x[c] = static_cast<float>(c + 1);
-    }
-
-    std::vector<float> y;
+    std::vector<float> yCpu;
     std::vector<float> absSum;
-    spmvCpu(csr, x, y, absSum);
+    spmvCpu(csr, x, yCpu, absSum);
 
-    // the same on the GPU
     std::vector<float> yGpu;
     spmvCsrScalarGpu(csr, x, yGpu);
 
-    printf("y = A x (first rows):\n");
-    for (int i = 0; i < csr.rows && i < 10; i++)
+    return compareResults(yGpu, yCpu, absSum, TOLERANCE);
+}
+
+// temporary: tests of CSR scalar against the CPU
+int main(int argc, char** argv)
+{
+    // with a file name: test only that file, with a random x
+    if (argc > 1)
     {
-        printf("  y[%d]   CPU = %-12g GPU = %-12g (sum of |a*x| = %g)\n", i, y[i], yGpu[i], absSum[i]);
+        CooMatrix coo;
+        if (!readMatrixMarket(argv[1], coo))
+        {
+            return EXIT_FAILURE;
+        }
+        if (!testSpmv(argv[1], coo, generateVector(coo.cols, 7)))
+        {
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
     }
 
-    return 0;
+    bool allOk = true;
+
+    // 1. small example with a known result: x = (1, 2, 3, 4) gives y = (-11, 6, 9.5, 0, 18)
+    CooMatrix example;
+    if (!readMatrixMarket("data/example.mtx", example))
+    {
+        return EXIT_FAILURE;
+    }
+    printDense(example);
+    std::vector<float> x = {1.0f, 2.0f, 3.0f, 4.0f};
+    allOk = testSpmv("data/example.mtx", example, x) && allOk;
+
+    // 2. random sparse matrices, at least 1M nonzeros: short rows (10 per row) and long rows (1000 per row)
+    CooMatrix shortRows = generateRandom(100000, 100000, 0.0001f, 1);
+    allOk = testSpmv("random, 10 per row", shortRows, generateVector(shortRows.cols, 2)) && allOk;
+    CooMatrix longRows = generateRandom(2000, 100000, 0.01f, 3);
+    allOk = testSpmv("random, 1000 per row", longRows, generateVector(longRows.cols, 4)) && allOk;
+
+    // 3. banded sparse matrices: narrow band (3 per row) and wide band (65 per row)
+    CooMatrix narrow = generateBanded(1000000, 1000000, 1, 5);
+    allOk = testSpmv("banded, half-width 1", narrow, generateVector(narrow.cols, 6)) && allOk;
+    CooMatrix wide = generateBanded(100000, 100000, 32, 7);
+    allOk = testSpmv("banded, half-width 32", wide, generateVector(wide.cols, 8)) && allOk;
+
+    if (allOk)
+    {
+        printf("all tests passed\n");
+        return EXIT_SUCCESS;
+    }
+    printf("SOME TESTS FAILED\n");
+    return EXIT_FAILURE;
 }
