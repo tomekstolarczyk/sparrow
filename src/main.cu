@@ -54,10 +54,18 @@ static bool testSpmv(const char* name, const CooMatrix& coo, const std::vector<f
     std::vector<float> absSum;
     spmvCpu(csr, x, yCpu, absSum);
 
+    bool ok = true;
     std::vector<float> yGpu;
-    spmvCsrScalarGpu(csr, x, yGpu);
 
-    return compareResults(yGpu, yCpu, absSum, TOLERANCE);
+    printf("  %-12s", "COO");
+    spmvCooGpu(coo, x, yGpu);
+    ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
+
+    printf("  %-12s", "CSR scalar");
+    spmvCsrScalarGpu(csr, x, yGpu);
+    ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
+
+    return ok;
 }
 
 // temporary: tests of CSR scalar against the CPU
