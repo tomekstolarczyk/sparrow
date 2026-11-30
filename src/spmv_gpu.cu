@@ -26,45 +26,21 @@ __global__ void cooKernel(int nnz,
     }
 }
 
-void spmvCooGpu(const CooMatrix& coo, const std::vector<float>& x, std::vector<float>& y)
+void spmvCoo(const DeviceCoo& d_coo, const float* d_x, float* d_y)
 {
-    int rows = coo.rows;
-    int nnz = coo.nnz();
+    // the kernel only adds to y, so y has to start from zero
+    CUDA_CHECK(cudaMemset(d_y, 0, d_coo.rows * sizeof(float)));
 
-    // sizes in bytes
-    size_t indexBytes = nnz * sizeof(int); // row and col
-    size_t valBytes = nnz * sizeof(float);
-    size_t xBytes = coo.cols * sizeof(float);
-    size_t yBytes = rows * sizeof(float);
+    // no nonzeros: y = 0 is already the result, and a launch with 0 blocks would be an error
+    if (d_coo.nnz == 0)
+    {
+        return;
+    }
 
-    // 1. memory allocation on the GPU
-    int* d_row = static_cast<int*>(deviceAlloc(indexBytes));
-    int* d_col = static_cast<int*>(deviceAlloc(indexBytes));
-    float* d_val = static_cast<float*>(deviceAlloc(valBytes));
-    float* d_x = static_cast<float*>(deviceAlloc(xBytes));
-    float* d_y = static_cast<float*>(deviceAlloc(yBytes));
-
-    // 2. host -> device
-    CUDA_CHECK(cudaMemcpy(d_row, coo.row.data(), indexBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_col, coo.col.data(), indexBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_val, coo.val.data(), valBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_x, x.data(), xBytes, cudaMemcpyHostToDevice));
-
-    // 3. the kernel only adds to y, so y has to start from zero
-    CUDA_CHECK(cudaMemset(d_y, 0, yBytes));
-
-    // 4. kernel: one thread per nonzero
-    int blocks = (nnz + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    cooKernel<<<blocks, BLOCK_SIZE>>>(nnz, d_row, d_col, d_val, d_x, d_y);
+    // one thread per nonzero
+    int blocks = (d_coo.nnz + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    cooKernel<<<blocks, BLOCK_SIZE>>>(d_coo.nnz, d_coo.row, d_coo.col, d_coo.val, d_x, d_y);
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaDeviceSynchronize());
-
-    // 5. device -> host
-    y.resize(rows); // cudaMemcpy only gets a raw pointer
-    CUDA_CHECK(cudaMemcpy(y.data(), d_y, yBytes, cudaMemcpyDeviceToHost));
-
-    // 6. free up the GPU memory
-    freeAllDevice();
 }
 
 // CSR scalar: one thread computes one row, with the same loop as spmv on CPU
@@ -89,43 +65,12 @@ __global__ void csrScalarKernel(int rows,
     }
 }
 
-void spmvCsrScalarGpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y)
+void spmvCsrScalar(const DeviceCsr& d_csr, const float* d_x, float* d_y)
 {
-    int rows = csr.rows;
-    int nnz = csr.nnz();
-
-    // sizes in bytes 
-    size_t rowPtrBytes = (rows + 1) * sizeof(int);
-    size_t colBytes = nnz * sizeof(int);
-    size_t valBytes = nnz * sizeof(float);
-    size_t xBytes = csr.cols * sizeof(float);
-    size_t yBytes = rows * sizeof(float);
-
-    // 1. memory allocation on the GPU
-    int* d_row_ptr = static_cast<int*>(deviceAlloc(rowPtrBytes));
-    int* d_col = static_cast<int*>(deviceAlloc(colBytes));
-    float* d_val = static_cast<float*>(deviceAlloc(valBytes));
-    float* d_x = static_cast<float*>(deviceAlloc(xBytes));
-    float* d_y = static_cast<float*>(deviceAlloc(yBytes));
-
-    // 2. host -> device
-    CUDA_CHECK(cudaMemcpy(d_row_ptr, csr.row_ptr.data(), rowPtrBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_col, csr.col.data(), colBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_val, csr.val.data(), valBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_x, x.data(), xBytes, cudaMemcpyHostToDevice));
-
-    // 3. kernel
-    int blocks = (rows + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    csrScalarKernel<<<blocks, BLOCK_SIZE>>>(rows, d_row_ptr, d_col, d_val, d_x, d_y);
-    CUDA_CHECK(cudaGetLastError());      // errors of the launch itself 
-    CUDA_CHECK(cudaDeviceSynchronize()); // waits for the kernel, reports errors from its run
-
-    // 4. device -> host
-    y.resize(rows);
-    CUDA_CHECK(cudaMemcpy(y.data(), d_y, yBytes, cudaMemcpyDeviceToHost));
-
-    // 5. free up the GPU memory
-    freeAllDevice();
+    // one thread per row
+    int blocks = (d_csr.rows + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    csrScalarKernel<<<blocks, BLOCK_SIZE>>>(d_csr.rows, d_csr.row_ptr, d_csr.col, d_csr.val, d_x, d_y);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 
@@ -164,44 +109,13 @@ __global__ void csrVectorKernel(int rows,
     }
 }
 
-void spmvCsrVectorGpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y)
+void spmvCsrVector(const DeviceCsr& d_csr, const float* d_x, float* d_y)
 {
-    int rows = csr.rows;
-    int nnz = csr.nnz();
-
-    // sizes in bytes
-    size_t rowPtrBytes = (rows + 1) * sizeof(int);
-    size_t colBytes = nnz * sizeof(int);
-    size_t valBytes = nnz * sizeof(float);
-    size_t xBytes = csr.cols * sizeof(float);
-    size_t yBytes = rows * sizeof(float);
-
-    // 1. memory allocation on the GPU
-    int* d_row_ptr = static_cast<int*>(deviceAlloc(rowPtrBytes));
-    int* d_col = static_cast<int*>(deviceAlloc(colBytes));
-    float* d_val = static_cast<float*>(deviceAlloc(valBytes));
-    float* d_x = static_cast<float*>(deviceAlloc(xBytes));
-    float* d_y = static_cast<float*>(deviceAlloc(yBytes));
-
-    // 2. host -> device
-    CUDA_CHECK(cudaMemcpy(d_row_ptr, csr.row_ptr.data(), rowPtrBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_col, csr.col.data(), colBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_val, csr.val.data(), valBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_x, x.data(), xBytes, cudaMemcpyHostToDevice));
-
-    // 3. kernel: one warp per row, so 256 / 32 = 8 rows per block
+    // one warp per row, so 256 / 32 = 8 rows per block
     int rowsPerBlock = BLOCK_SIZE / WARP_SIZE;
-    int blocks = (rows + rowsPerBlock - 1) / rowsPerBlock;
-    csrVectorKernel<<<blocks, BLOCK_SIZE>>>(rows, d_row_ptr, d_col, d_val, d_x, d_y);
+    int blocks = (d_csr.rows + rowsPerBlock - 1) / rowsPerBlock;
+    csrVectorKernel<<<blocks, BLOCK_SIZE>>>(d_csr.rows, d_csr.row_ptr, d_csr.col, d_csr.val, d_x, d_y);
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaDeviceSynchronize());
-
-    // 4. device -> host
-    y.resize(rows);
-    CUDA_CHECK(cudaMemcpy(y.data(), d_y, yBytes, cudaMemcpyDeviceToHost));
-
-    // 5. free up the GPU memory
-    freeAllDevice();
 }
 
 // CSC: one thread per column. 
@@ -225,45 +139,13 @@ __global__ void cscKernel(int cols,
     }
 }
 
-void spmvCscGpu(const CscMatrix& csc, const std::vector<float>& x, std::vector<float>& y)
+void spmvCsc(const DeviceCsc& d_csc, const float* d_x, float* d_y)
 {
-    int rows = csc.rows;
-    int cols = csc.cols;
-    int nnz = csc.nnz();
+    // the kernel only adds to y, so y has to start from zero
+    CUDA_CHECK(cudaMemset(d_y, 0, d_csc.rows * sizeof(float)));
 
-    // sizes in bytes
-    size_t colPtrBytes = (cols + 1) * sizeof(int);
-    size_t rowBytes = nnz * sizeof(int);
-    size_t valBytes = nnz * sizeof(float);
-    size_t xBytes = cols * sizeof(float);
-    size_t yBytes = rows * sizeof(float);
-
-    // 1. memory allocation on the GPU
-    int* d_col_ptr = static_cast<int*>(deviceAlloc(colPtrBytes));
-    int* d_row = static_cast<int*>(deviceAlloc(rowBytes));
-    float* d_val = static_cast<float*>(deviceAlloc(valBytes));
-    float* d_x = static_cast<float*>(deviceAlloc(xBytes));
-    float* d_y = static_cast<float*>(deviceAlloc(yBytes));
-
-    // 2. host -> device
-    CUDA_CHECK(cudaMemcpy(d_col_ptr, csc.col_ptr.data(), colPtrBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_row, csc.row.data(), rowBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_val, csc.val.data(), valBytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_x, x.data(), xBytes, cudaMemcpyHostToDevice));
-
-    // 3. the kernel only adds to y, so y has to start from zero
-    CUDA_CHECK(cudaMemset(d_y, 0, yBytes));
-
-    // 4. kernel: one thread per column
-    int blocks = (cols + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    cscKernel<<<blocks, BLOCK_SIZE>>>(cols, d_col_ptr, d_row, d_val, d_x, d_y);
+    // one thread per column
+    int blocks = (d_csc.cols + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    cscKernel<<<blocks, BLOCK_SIZE>>>(d_csc.cols, d_csc.col_ptr, d_csc.row, d_csc.val, d_x, d_y);
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaDeviceSynchronize());
-
-    // 5. device -> host
-    y.resize(rows);
-    CUDA_CHECK(cudaMemcpy(y.data(), d_y, yBytes, cudaMemcpyDeviceToHost));
-
-    // 6. free up the GPU memory
-    freeAllDevice();
 }

@@ -1,17 +1,22 @@
 #pragma once
 
-#include <vector>
+#include "gpu_transfer.h"
 
-#include "sparse_formats.h"
+// y = A x on the GPU. 
 
-// y = A x on the GPU with the COO kernel (one thread per nonzero, atomicAdd)
-void spmvCooGpu(const CooMatrix& coo, const std::vector<float>& x, std::vector<float>& y);
+// A, x and y are already in GPU memory (copied once, outside).
 
-// y = A x on the GPU with the CSR scalar kernel (one thread per row)
-void spmvCsrScalarGpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y);
+// These functions only start the kernel and do not wait for it to finish:
+// the caller synchronizes (cudaDeviceSynchronize, cudaEventSynchronize or a cudaMemcpy).
 
-// y = A x on the GPU with the CSR vector kernel (one warp per row, warp shuffle)
-void spmvCsrVectorGpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y);
+// COO: one thread per nonzero, atomicAdd
+void spmvCoo(const DeviceCoo& d_coo, const float* d_x, float* d_y);
 
-// y = A x on the GPU with the CSC kernel (one thread per column, atomicAdd)
-void spmvCscGpu(const CscMatrix& csc, const std::vector<float>& x, std::vector<float>& y);
+// CSR scalar: one thread per row
+void spmvCsrScalar(const DeviceCsr& d_csr, const float* d_x, float* d_y);
+
+// CSR vector: one warp per row, warp shuffle
+void spmvCsrVector(const DeviceCsr& d_csr, const float* d_x, float* d_y);
+
+// CSC: one thread per column, atomicAdd
+void spmvCsc(const DeviceCsc& d_csc, const float* d_x, float* d_y);

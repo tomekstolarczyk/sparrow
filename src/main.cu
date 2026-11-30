@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "cuda_check.h"
 #include "matrix_generator.h"
 #include "matrix_market_reader.h"
 #include "sparse_formats.h"
@@ -43,6 +44,24 @@ static void printDense(const CooMatrix& coo)
 // relative tolerance of the GPU vs CPU comparison 
 static const float TOLERANCE = 1e-5f;
 
+// Fills y with NaN before a kernel (all bits set = NaN), so if a kernel leaves
+// some y[i] unwritten, the check finds it instead of seeing an old correct result
+static void fillWithNan(float* d_y, int count)
+{
+    CUDA_CHECK(cudaMemset(d_y, 0xFF, count * sizeof(float)));
+}
+
+// Waits for the kernel, copies y to the host and compares it with the CPU result
+static bool checkGpuResult(const float* d_y, const std::vector<float>& yCpu,
+                           const std::vector<float>& absSum)
+{
+    CUDA_CHECK(cudaDeviceSynchronize()); // waits for the kernel, reports errors from its run
+
+    std::vector<float> yGpu;
+    copyToHost(d_y, static_cast<int>(yCpu.size()), yGpu);
+    return compareResults(yGpu, yCpu, absSum, TOLERANCE);
+}
+
 // y = A x on the CPU and on the GPU for one matrix, then compares the results
 static bool testSpmv(const char* name, const CooMatrix& coo, const std::vector<float>& x)
 {
@@ -55,25 +74,36 @@ static bool testSpmv(const char* name, const CooMatrix& coo, const std::vector<f
     std::vector<float> absSum;
     spmvCpu(csr, x, yCpu, absSum);
 
+    // copy the matrix in all three formats and x to the GPU once, for all kernels
+    DeviceCoo d_coo = uploadCoo(coo);
+    DeviceCsr d_csr = uploadCsr(csr);
+    DeviceCsc d_csc = uploadCsc(csc);
+    float* d_x = copyToDevice(x);
+    float* d_y = static_cast<float*>(deviceAlloc(coo.rows * sizeof(float)));
+
     bool ok = true;
-    std::vector<float> yGpu;
 
     printf("  %-12s", "COO");
-    spmvCooGpu(coo, x, yGpu);
-    ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
+    fillWithNan(d_y, coo.rows);
+    spmvCoo(d_coo, d_x, d_y);
+    ok = checkGpuResult(d_y, yCpu, absSum) && ok;
 
     printf("  %-12s", "CSR scalar");
-    spmvCsrScalarGpu(csr, x, yGpu);
-    ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
+    fillWithNan(d_y, coo.rows);
+    spmvCsrScalar(d_csr, d_x, d_y);
+    ok = checkGpuResult(d_y, yCpu, absSum) && ok;
 
     printf("  %-12s", "CSR vector");
-    spmvCsrVectorGpu(csr, x, yGpu);
-    ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
+    fillWithNan(d_y, coo.rows);
+    spmvCsrVector(d_csr, d_x, d_y);
+    ok = checkGpuResult(d_y, yCpu, absSum) && ok;
 
     printf("  %-12s", "CSC");
-    spmvCscGpu(csc, x, yGpu);
-    ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
+    fillWithNan(d_y, coo.rows);
+    spmvCsc(d_csc, d_x, d_y);
+    ok = checkGpuResult(d_y, yCpu, absSum) && ok;
 
+    freeAllDevice();
     return ok;
 }
 
