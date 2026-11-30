@@ -1,12 +1,10 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "cuda_check.h"
+#include "benchmark.h"
 #include "matrix_generator.h"
 #include "matrix_market_reader.h"
 #include "sparse_formats.h"
-#include "spmv_cpu.h"
-#include "spmv_gpu.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
@@ -41,84 +39,45 @@ static void printDense(const CooMatrix& coo)
     printf("nnz = %d\n\n", coo.nnz());
 }
 
-// relative tolerance of the GPU vs CPU comparison 
-static const float TOLERANCE = 1e-5f;
-
-// Fills y with NaN before a kernel (all bits set = NaN), so if a kernel leaves
-// some y[i] unwritten, the check finds it instead of seeing an old correct result
-static void fillWithNan(float* d_y, int count)
+// Random matrix: generates it (measuring the time), then checks and measures all kernels
+static bool benchmarkRandom(int rows, int cols, float density, unsigned seed)
 {
-    CUDA_CHECK(cudaMemset(d_y, 0xFF, count * sizeof(float)));
+    double start = cpuTimeMs();
+    CooMatrix coo = generateRandom(rows, cols, density, seed);
+    double generateMs = cpuTimeMs() - start;
+
+    printf("random %d x %d, density %g: nnz = %d, %.1f per row, generated in %.1f ms\n",
+           rows, cols, density, coo.nnz(), static_cast<double>(coo.nnz()) / rows, generateMs);
+    return benchmarkSpmv(coo, generateVector(cols, seed + 1));
 }
 
-// Waits for the kernel, copies y to the host and compares it with the CPU result
-static bool checkGpuResult(const float* d_y, const std::vector<float>& yCpu,
-                           const std::vector<float>& absSum)
+// Banded matrix: generates it (measuring the time), then checks and measures all kernels
+static bool benchmarkBanded(int rows, int cols, int halfWidth, unsigned seed)
 {
-    CUDA_CHECK(cudaDeviceSynchronize()); // waits for the kernel, reports errors from its run
+    double start = cpuTimeMs();
+    CooMatrix coo = generateBanded(rows, cols, halfWidth, seed);
+    double generateMs = cpuTimeMs() - start;
 
-    std::vector<float> yGpu;
-    copyToHost(d_y, static_cast<int>(yCpu.size()), yGpu);
-    return compareResults(yGpu, yCpu, absSum, TOLERANCE);
+    printf("banded %d x %d, half-width %d: nnz = %d, generated in %.1f ms\n",
+           rows, cols, halfWidth, coo.nnz(), generateMs);
+    return benchmarkSpmv(coo, generateVector(cols, seed + 1));
 }
 
-// y = A x on the CPU and on the GPU for one matrix, then compares the results
-static bool testSpmv(const char* name, const CooMatrix& coo, const std::vector<float>& x)
-{
-    printf("%s: %d x %d, nnz = %d\n", name, coo.rows, coo.cols, coo.nnz());
-
-    CsrMatrix csr = cooToCsr(coo);
-    CscMatrix csc = cooToCsc(coo);
-
-    std::vector<float> yCpu;
-    std::vector<float> absSum;
-    spmvCpu(csr, x, yCpu, absSum);
-
-    // copy the matrix in all three formats and x to the GPU once, for all kernels
-    DeviceCoo d_coo = uploadCoo(coo);
-    DeviceCsr d_csr = uploadCsr(csr);
-    DeviceCsc d_csc = uploadCsc(csc);
-    float* d_x = copyToDevice(x);
-    float* d_y = static_cast<float*>(deviceAlloc(coo.rows * sizeof(float)));
-
-    bool ok = true;
-
-    printf("  %-12s", "COO");
-    fillWithNan(d_y, coo.rows);
-    spmvCoo(d_coo, d_x, d_y);
-    ok = checkGpuResult(d_y, yCpu, absSum) && ok;
-
-    printf("  %-12s", "CSR scalar");
-    fillWithNan(d_y, coo.rows);
-    spmvCsrScalar(d_csr, d_x, d_y);
-    ok = checkGpuResult(d_y, yCpu, absSum) && ok;
-
-    printf("  %-12s", "CSR vector");
-    fillWithNan(d_y, coo.rows);
-    spmvCsrVector(d_csr, d_x, d_y);
-    ok = checkGpuResult(d_y, yCpu, absSum) && ok;
-
-    printf("  %-12s", "CSC");
-    fillWithNan(d_y, coo.rows);
-    spmvCsc(d_csc, d_x, d_y);
-    ok = checkGpuResult(d_y, yCpu, absSum) && ok;
-
-    freeAllDevice();
-    return ok;
-}
-
-// temporary: tests of all SpMV kernels against the CPU
+// checks and measurements of all SpMV kernels
 int main(int argc, char** argv)
 {
-    // with a file name: test only that file, with a random x
+    // with a file name: only that file, with a random x
     if (argc > 1)
     {
         CooMatrix coo;
+        double start = cpuTimeMs();
         if (!readMatrixMarket(argv[1], coo))
         {
             return EXIT_FAILURE;
         }
-        if (!testSpmv(argv[1], coo, generateVector(coo.cols, 7)))
+        printf("%s: %d x %d, nnz = %d, read in %.1f ms\n",
+               argv[1], coo.rows, coo.cols, coo.nnz(), cpuTimeMs() - start);
+        if (!benchmarkSpmv(coo, generateVector(coo.cols, 7)))
         {
             return EXIT_FAILURE;
         }
@@ -135,19 +94,16 @@ int main(int argc, char** argv)
     }
     printDense(example);
     std::vector<float> x = {1.0f, 2.0f, 3.0f, 4.0f};
-    allOk = testSpmv("data/example.mtx", example, x) && allOk;
+    printf("data/example.mtx\n");
+    allOk = benchmarkSpmv(example, x) && allOk;
 
-    // 2. random sparse matrices, at least 1M nonzeros: short rows (10 per row) and long rows (1000 per row)
-    CooMatrix shortRows = generateRandom(100000, 100000, 0.0001f, 1);
-    allOk = testSpmv("random, 10 per row", shortRows, generateVector(shortRows.cols, 2)) && allOk;
-    CooMatrix longRows = generateRandom(2000, 100000, 0.01f, 3);
-    allOk = testSpmv("random, 1000 per row", longRows, generateVector(longRows.cols, 4)) && allOk;
+    // 2. random: short rows (10 per row, fits in L2) and long rows (300 per row, 30M nonzeros)
+    allOk = benchmarkRandom(100000, 100000, 0.0001f, 1) && allOk;
+    allOk = benchmarkRandom(100000, 100000, 0.003f, 3) && allOk;
 
-    // 3. banded sparse matrices: narrow band (3 per row) and wide band (65 per row)
-    CooMatrix narrow = generateBanded(1000000, 1000000, 1, 5);
-    allOk = testSpmv("banded, half-width 1", narrow, generateVector(narrow.cols, 6)) && allOk;
-    CooMatrix wide = generateBanded(100000, 100000, 32, 7);
-    allOk = testSpmv("banded, half-width 32", wide, generateVector(wide.cols, 8)) && allOk;
+    // 3. banded: narrow band (3 per row) and wide band (65 per row, 32M nonzeros)
+    allOk = benchmarkBanded(1000000, 1000000, 1, 5) && allOk;
+    allOk = benchmarkBanded(500000, 500000, 32, 7) && allOk;
 
     if (allOk)
     {
