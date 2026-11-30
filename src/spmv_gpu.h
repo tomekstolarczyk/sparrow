@@ -9,3 +9,6 @@ void spmvCooGpu(const CooMatrix& coo, const std::vector<float>& x, std::vector<f
 
 // y = A x on the GPU with the CSR scalar kernel (one thread per row)
 void spmvCsrScalarGpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y);
+
+// y = A x on the GPU with the CSR vector kernel (one warp per row, warp shuffle)
+void spmvCsrVectorGpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y);

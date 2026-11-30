@@ -65,6 +65,10 @@ static bool testSpmv(const char* name, const CooMatrix& coo, const std::vector<f
     spmvCsrScalarGpu(csr, x, yGpu);
     ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
 
+    printf("  %-12s", "CSR vector");
+    spmvCsrVectorGpu(csr, x, yGpu);
+    ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
+
     return ok;
 }
 
