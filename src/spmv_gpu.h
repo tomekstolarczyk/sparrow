@@ -12,3 +12,6 @@ void spmvCsrScalarGpu(const CsrMatrix& csr, const std::vector<float>& x, std::ve
 
 // y = A x on the GPU with the CSR vector kernel (one warp per row, warp shuffle)
 void spmvCsrVectorGpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y);
+
+// y = A x on the GPU with the CSC kernel (one thread per column, atomicAdd)
+void spmvCscGpu(const CscMatrix& csc, const std::vector<float>& x, std::vector<float>& y);

@@ -49,6 +49,7 @@ static bool testSpmv(const char* name, const CooMatrix& coo, const std::vector<f
     printf("%s: %d x %d, nnz = %d\n", name, coo.rows, coo.cols, coo.nnz());
 
     CsrMatrix csr = cooToCsr(coo);
+    CscMatrix csc = cooToCsc(coo);
 
     std::vector<float> yCpu;
     std::vector<float> absSum;
@@ -69,10 +70,14 @@ static bool testSpmv(const char* name, const CooMatrix& coo, const std::vector<f
     spmvCsrVectorGpu(csr, x, yGpu);
     ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
 
+    printf("  %-12s", "CSC");
+    spmvCscGpu(csc, x, yGpu);
+    ok = compareResults(yGpu, yCpu, absSum, TOLERANCE) && ok;
+
     return ok;
 }
 
-// temporary: tests of CSR scalar against the CPU
+// temporary: tests of all SpMV kernels against the CPU
 int main(int argc, char** argv)
 {
     // with a file name: test only that file, with a random x
