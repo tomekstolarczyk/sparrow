@@ -6,6 +6,9 @@
 #include "matrix_market_reader.h"
 #include "sparse_formats.h"
 #include "spmm_cpu.h"
+#include "spmm_gpu.h"
+#include "spmv_cpu.h"
+#include "cuda_check.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
@@ -84,6 +87,35 @@ static bool testSpmmCpu()
     return true;
 }
 
+// SpMM on the GPU (CSR) against the CPU, for random A (n x m) and B (m x p)
+static bool testSpmmCsr(int n, int m, int p, float densityA, float densityB, unsigned seed)
+{
+    CsrMatrix a = cooToCsr(generateRandom(n, m, densityA, seed));
+    CsrMatrix b = cooToCsr(generateRandom(m, p, densityB, seed + 1));
+    printf("SpMM CSR: A %d x %d (%.1f per row), B %d x %d (%.1f per row)\n",
+           n, m, static_cast<double>(a.nnz()) / n, m, p, static_cast<double>(b.nnz()) / m);
+
+    std::vector<float> cCpu;
+    std::vector<float> absSum;
+    spmmCpu(a, b, cCpu);
+    spmmAbsSums(a, b, absSum);
+
+    DeviceCsr d_a = uploadCsr(a);
+    DeviceCsr d_b = uploadCsr(b);
+    size_t cSize = static_cast<size_t>(n) * p;
+    float* d_c = static_cast<float*>(deviceAlloc(cSize * sizeof(float)));
+
+    spmmCsr(d_a, d_b, d_c);
+
+    // the blocking copy also waits for the kernel to finish
+    std::vector<float> cGpu;
+    copyToHost(d_c, cSize, cGpu);
+
+    bool ok = compareResults(cGpu, cCpu, absSum, 1e-5f);
+    freeAllDevice();
+    return ok;
+}
+
 // Random matrix: generates it (measuring the time), then checks and measures all kernels
 static bool benchmarkRandom(int rows, int cols, float density, unsigned seed)
 {
@@ -133,6 +165,10 @@ int main(int argc, char** argv)
 
     // 0. SpMM on the CPU, example computed by hand
     allOk = testSpmmCpu() && allOk;
+
+    // SpMM CSR on the GPU: short rows of B (10 per row) and long rows (300 per row, > 32)
+    allOk = testSpmmCsr(10000, 1000, 1000, 0.01f, 0.01f, 11) && allOk;
+    allOk = testSpmmCsr(10000, 1000, 3000, 0.01f, 0.1f, 13) && allOk;
 
     // 1. small example with a known result: x = (1, 2, 3, 4) gives y = (-11, 6, 9.5, 0, 18)
     CooMatrix example;

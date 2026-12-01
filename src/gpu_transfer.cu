@@ -18,7 +18,7 @@ float* copyToDevice(const std::vector<float>& host)
     return d_array;
 }
 
-void copyToHost(const float* d_src, int count, std::vector<float>& host)
+void copyToHost(const float* d_src, size_t count, std::vector<float>& host)
 {
     host.resize(count); // cudaMemcpy only gets a raw pointer
     CUDA_CHECK(cudaMemcpy(host.data(), d_src, count * sizeof(float), cudaMemcpyDeviceToHost));

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 #include "sparse_formats.h"
@@ -39,7 +40,7 @@ int* copyToDevice(const std::vector<int>& host);
 float* copyToDevice(const std::vector<float>& host);
 
 // Device -> host: copies count floats into host (resized to count)
-void copyToHost(const float* d_src, int count, std::vector<float>& host);
+void copyToHost(const float* d_src, size_t count, std::vector<float>& host);
 
 // Copy a whole matrix to the GPU, array by array
 DeviceCoo uploadCoo(const CooMatrix& coo);
