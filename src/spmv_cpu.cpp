@@ -4,26 +4,36 @@
 #include <cstdio>
 
 // One row at a time
-void spmvCpu(const CsrMatrix& csr, const std::vector<float>& x,
-             std::vector<float>& y, std::vector<float>& absSum)
+void spmvCpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y)
 {
     y.resize(csr.rows);
-    absSum.resize(csr.rows);
 
     for (int i = 0; i < csr.rows; i++)
     {
         float sum = 0.0f;
-        float sumAbs = 0.0f;
 
         // nonzeros of row i are at positions row_ptr[i] .. row_ptr[i+1]-1
         for (int e = csr.row_ptr[i]; e < csr.row_ptr[i + 1]; e++)
         {
-            float product = csr.val[e] * x[csr.col[e]];
-            sum += product;
-            sumAbs += std::fabs(product);
+            sum += csr.val[e] * x[csr.col[e]];
         }
 
         y[i] = sum;
+    }
+}
+
+// Same loop as spmvCpu, but sums the absolute values of the products
+void rowAbsSums(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& absSum)
+{
+    absSum.resize(csr.rows);
+
+    for (int i = 0; i < csr.rows; i++)
+    {
+        float sumAbs = 0.0f;
+        for (int e = csr.row_ptr[i]; e < csr.row_ptr[i + 1]; e++)
+        {
+            sumAbs += std::fabs(csr.val[e] * x[csr.col[e]]);
+        }
         absSum[i] = sumAbs;
     }
 }

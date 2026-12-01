@@ -178,15 +178,17 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
     CscMatrix csc = cooToCsc(coo);
     double convertMs = cpuTimeMs() - start;
 
-    // 2. CPU reference: the first run gives the result for the checks, the next ones are measured
+    // 2. CPU reference: the first run gives the result for the checks, the next ones are measured.
+    //    absSum is only needed for the checks, so it is computed once and not timed.
     std::vector<float> yCpu;
     std::vector<float> absSum;
-    spmvCpu(csr, x, yCpu, absSum);
+    spmvCpu(csr, x, yCpu);
+    rowAbsSums(csr, x, absSum);
 
     start = cpuTimeMs();
     for (int r = 0; r < CPU_REPEATS; r++)
     {
-        spmvCpu(csr, x, yCpu, absSum);
+        spmvCpu(csr, x, yCpu);
     }
     double cpuMs = (cpuTimeMs() - start) / CPU_REPEATS;
 
