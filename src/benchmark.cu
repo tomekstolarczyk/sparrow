@@ -5,6 +5,8 @@
 
 #include "cuda_check.h"
 #include "gpu_transfer.h"
+#include "spmm_cpu.h"
+#include "spmm_gpu.h"
 #include "spmv_cpu.h"
 #include "spmv_gpu.h"
 
@@ -13,6 +15,8 @@ static const float TOLERANCE = 1e-5f;
 
 static const int GPU_REPEATS = 100;
 static const int CPU_REPEATS = 10;
+static const int SPMM_GPU_REPEATS = 20;
+static const int SPMM_CPU_REPEATS = 3;
 
 // The four SpMV kernels, numbered so that they can be run in a loop
 enum SpmvKernel
@@ -112,26 +116,43 @@ static double l2CacheBytes()
     return l2Bytes;
 }
 
+// Size of one sparse matrix in each format, in bytes (4-byte int indices, 4-byte float values)
+static double cooBytes(int nnz)
+{
+    return 12.0 * nnz; // row, col, val
+}
+
+static double csrBytes(int rows, int nnz)
+{
+    return 8.0 * nnz + 4.0 * (rows + 1); // col, val, row_ptr
+}
+
+static double cscBytes(int cols, int nnz)
+{
+    return 8.0 * nnz + 4.0 * (cols + 1); // row, val, col_ptr
+}
+
 // The least number of bytes a kernel has to move: every array read or written once.
 // The real traffic is bigger (e.g. x is read many times), so the bandwidth computed
+// from it is a lower bound.
 static double minimalBytes(SpmvKernel kernel, int rows, int cols, int nnz)
 {
     double vectors = 4.0 * cols + 4.0 * rows; // read x, write y
 
     if (kernel == SPMV_COO)
     {
-        return 12.0 * nnz + vectors; // row, col, val
+        return cooBytes(nnz) + vectors;
     }
     if (kernel == SPMV_CSC)
     {
-        return 8.0 * nnz + 4.0 * (cols + 1) + vectors; // col_ptr, row, val
+        return cscBytes(cols, nnz) + vectors;
     }
-    return 8.0 * nnz + 4.0 * (rows + 1) + vectors; // CSR: row_ptr, col, val
+    return csrBytes(rows, nnz) + vectors;
 }
 
 // Fills y with NaN before a kernel (all bits set = NaN), so if a kernel leaves
 // some y[i] unwritten, the check finds it instead of seeing an old correct result
-static void fillWithNan(float* d_y, int count)
+static void fillWithNan(float* d_y, size_t count)
 {
     CUDA_CHECK(cudaMemset(d_y, 0xFF, count * sizeof(float)));
 }
@@ -143,15 +164,16 @@ static bool checkGpuResult(const float* d_y, const std::vector<float>& yCpu,
     CUDA_CHECK(cudaDeviceSynchronize()); // waits for the kernel, reports errors from its run
 
     std::vector<float> yGpu;
-    copyToHost(d_y, static_cast<int>(yCpu.size()), yGpu);
+    copyToHost(d_y, yCpu.size(), yGpu);
     return compareResults(yGpu, yCpu, absSum, TOLERANCE);
 }
 
-// One line of the results table. GFLOP/s: 2 operations (multiply, add) per nonzero.
-static void printResultLine(const char* name, double ms, int nnz, double bytes,
+// One line of the results table. flops = floating point operations of the problem
+// (SpMV: multiply and add per nonzero, SpMM: per product a_ik * b_kj).
+static void printResultLine(const char* name, double ms, double flops, double bytes,
                             bool isGpu, double peakGBs, double cpuMs)
 {
-    double gflops = 2.0 * nnz / (ms * 1e-3) / 1e9;
+    double gflops = flops / (ms * 1e-3) / 1e9;
     double gbs = bytes / (ms * 1e-3) / 1e9;
 
     printf("    %-12s %10.3f %9.1f %9.1f", name, ms, gflops, gbs);
@@ -236,7 +258,7 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
     // 5. measurement: GPU_REPEATS runs one after another, no waiting in between
     double peakGBs = peakBandwidthGBs();
     printf("  %-14s %10s %9s %9s %8s %9s\n", "", "time [ms]", "GFLOP/s", "GB/s", "% peak", "vs CPU");
-    printResultLine("CPU", cpuMs, nnz, minimalBytes(SPMV_CSR_SCALAR, rows, cols, nnz), false, peakGBs, cpuMs);
+    printResultLine("CPU", cpuMs, 2.0 * nnz, minimalBytes(SPMV_CSR_SCALAR, rows, cols, nnz), false, peakGBs, cpuMs);
 
     for (int k = 0; k < KERNEL_COUNT; k++)
     {
@@ -249,7 +271,7 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
         }
         double ms = stopGpuTimer(timer) / GPU_REPEATS;
 
-        printResultLine(KERNEL_NAMES[k], ms, nnz, minimalBytes(kernel, rows, cols, nnz), true, peakGBs, cpuMs);
+        printResultLine(KERNEL_NAMES[k], ms, 2.0 * nnz, minimalBytes(kernel, rows, cols, nnz), true, peakGBs, cpuMs);
     }
 
     // a matrix that fits in the L2 cache is read from L2 after the first run, not from
@@ -257,6 +279,177 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
     if (minimalBytes(SPMV_CSR_SCALAR, rows, cols, nnz) < l2CacheBytes())
     {
         printf("  note: the matrix fits in the L2 cache, %% peak is too high\n");
+    }
+
+    freeAllDevice();
+    return allOk;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// SpMM: C = A B, with the same four variants and the same steps as SpMV above
+
+enum SpmmKernel
+{
+    SPMM_COO,
+    SPMM_CSR_SCALAR,
+    SPMM_CSR_VECTOR,
+    SPMM_CSC
+};
+// the names in KERNEL_NAMES are the same as for SpMV
+
+// A and B in all three formats and C, all in GPU memory
+struct SpmmGpuData
+{
+    DeviceCoo aCoo;
+    DeviceCoo bCoo;
+    DeviceCsr aCsr;
+    DeviceCsr bCsr;
+    DeviceCsc aCsc;
+    DeviceCsc bCsc;
+    float* c = nullptr;
+};
+
+// Starts one kernel (does not wait for it)
+static void runSpmm(SpmmKernel kernel, const SpmmGpuData& d)
+{
+    switch (kernel)
+    {
+        case SPMM_COO:
+            spmmCoo(d.aCoo, d.bCoo, d.c);
+            break;
+        case SPMM_CSR_SCALAR:
+            spmmCsrScalar(d.aCsr, d.bCsr, d.c);
+            break;
+        case SPMM_CSR_VECTOR:
+            spmmCsrVector(d.aCsr, d.bCsr, d.c);
+            break;
+        case SPMM_CSC:
+            spmmCsc(d.aCsc, d.bCsc, d.c);
+            break;
+    }
+}
+
+// Least bytes for SpMM: read A and B once, write C once (n * p floats). With a dense C
+// the write of C is usually most of it. The kernels also zero C first and read C in +=,
+// so the real traffic is bigger.
+static double spmmMinimalBytes(SpmmKernel kernel, const CooMatrix& a, const CooMatrix& b)
+{
+    double writeC = 4.0 * a.rows * b.cols;
+
+    if (kernel == SPMM_COO)
+    {
+        return cooBytes(a.nnz()) + cooBytes(b.nnz()) + writeC;
+    }
+    if (kernel == SPMM_CSC)
+    {
+        return cscBytes(a.cols, a.nnz()) + cscBytes(b.cols, b.nnz()) + writeC;
+    }
+    return csrBytes(a.rows, a.nnz()) + csrBytes(b.rows, b.nnz()) + writeC;
+}
+
+bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b)
+{
+    if (a.cols != b.rows)
+    {
+        printf("  WRONG SIZES: A has %d columns, B has %d rows\n", a.cols, b.rows);
+        return false;
+    }
+    size_t cSize = static_cast<size_t>(a.rows) * b.cols;
+
+    // 1. conversions on the CPU (both matrices)
+    double start = cpuTimeMs();
+    CsrMatrix aCsr = cooToCsr(a);
+    CsrMatrix bCsr = cooToCsr(b);
+    CscMatrix aCsc = cooToCsc(a);
+    CscMatrix bCsc = cooToCsc(b);
+    double convertMs = cpuTimeMs() - start;
+
+    // work of the problem: 2 operations per product a_ik * b_kj
+    long long products = spmmProducts(aCsr, bCsr);
+    double flops = 2.0 * products;
+
+    // 2. CPU reference: the first run gives the result for the checks, the next ones are measured.
+    //    absSum is only needed for the checks, so it is computed once and not timed.
+    std::vector<float> cCpu;
+    std::vector<float> absSum;
+    spmmCpu(aCsr, bCsr, cCpu);
+    spmmAbsSums(aCsr, bCsr, absSum);
+
+    start = cpuTimeMs();
+    for (int r = 0; r < SPMM_CPU_REPEATS; r++)
+    {
+        spmmCpu(aCsr, bCsr, cCpu);
+    }
+    double cpuMs = (cpuTimeMs() - start) / SPMM_CPU_REPEATS;
+
+    // 3. host -> device, once for all kernels (allocation + copy), A and B together per format
+    SpmmGpuData d;
+    GpuTimer timer;
+
+    startGpuTimer(timer);
+    d.aCoo = uploadCoo(a);
+    d.bCoo = uploadCoo(b);
+    float uploadCooMs = stopGpuTimer(timer);
+
+    startGpuTimer(timer);
+    d.aCsr = uploadCsr(aCsr);
+    d.bCsr = uploadCsr(bCsr);
+    float uploadCsrMs = stopGpuTimer(timer);
+
+    startGpuTimer(timer);
+    d.aCsc = uploadCsc(aCsc);
+    d.bCsc = uploadCsc(bCsc);
+    float uploadCscMs = stopGpuTimer(timer);
+
+    d.c = static_cast<float*>(deviceAlloc(cSize * sizeof(float)));
+
+    printf("  products a_ik * b_kj: %lld, C: %d x %d = %.1f MB\n",
+           products, a.rows, b.cols, cSize * 4.0 / 1e6);
+    printf("  CPU: conversions %.1f ms, SpMM %.3f ms\n", convertMs, cpuMs);
+    printf("  host -> device (A and B): COO %.1f ms, CSR %.1f ms, CSC %.1f ms\n",
+           uploadCooMs, uploadCsrMs, uploadCscMs);
+
+    // 4. the first run of every kernel: warm-up and the check against the CPU.
+    //    No NaN fill as in SpMV: every SpMM function zeroes C itself before its kernel.
+    bool allOk = true;
+    printf("  check against the CPU:\n");
+    for (int k = 0; k < KERNEL_COUNT; k++)
+    {
+        printf("    %-12s", KERNEL_NAMES[k]);
+        runSpmm(static_cast<SpmmKernel>(k), d);
+        allOk = checkGpuResult(d.c, cCpu, absSum) && allOk;
+    }
+
+    // device -> host: the whole C comes back
+    std::vector<float> cGpu;
+    startGpuTimer(timer);
+    copyToHost(d.c, cSize, cGpu);
+    float downloadMs = stopGpuTimer(timer);
+    printf("  device -> host: C %.3f ms\n", downloadMs);
+
+    // 5. measurement: SPMM_GPU_REPEATS runs one after another, no waiting in between
+    double peakGBs = peakBandwidthGBs();
+    printf("  %-14s %10s %9s %9s %8s %9s\n", "", "time [ms]", "GFLOP/s", "GB/s", "% peak", "vs CPU");
+    printResultLine("CPU", cpuMs, flops, spmmMinimalBytes(SPMM_CSR_SCALAR, a, b), false, peakGBs, cpuMs);
+
+    for (int k = 0; k < KERNEL_COUNT; k++)
+    {
+        SpmmKernel kernel = static_cast<SpmmKernel>(k);
+
+        startGpuTimer(timer);
+        for (int r = 0; r < SPMM_GPU_REPEATS; r++)
+        {
+            runSpmm(kernel, d);
+        }
+        double ms = stopGpuTimer(timer) / SPMM_GPU_REPEATS;
+
+        printResultLine(KERNEL_NAMES[k], ms, flops, spmmMinimalBytes(kernel, a, b), true, peakGBs, cpuMs);
+    }
+
+    if (spmmMinimalBytes(SPMM_CSR_SCALAR, a, b) < l2CacheBytes())
+    {
+        printf("  note: the data fits in the L2 cache, %% peak is too high\n");
     }
 
     freeAllDevice();

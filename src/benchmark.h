@@ -12,3 +12,8 @@ double cpuTimeMs();
 // the warm-up), then measures every kernel and prints times and metrics.
 // Returns false if some kernel gave a wrong result.
 bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x);
+
+// The same for C = A B (A, B sparse, C dense): converts A and B, computes the CPU reference,
+// copies both matrices to the GPU in every format, checks and measures every SpMM kernel.
+// A.cols must be equal to B.rows. Returns false if some kernel gave a wrong result.
+bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b);

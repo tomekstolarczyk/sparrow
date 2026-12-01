@@ -49,3 +49,14 @@ void spmmAbsSums(const CsrMatrix& a, const CsrMatrix& b, std::vector<float>& abs
         }
     }
 }
+
+long long spmmProducts(const CsrMatrix& a, const CsrMatrix& b)
+{
+    long long products = 0; // can be larger than the int range
+    for (int e = 0; e < a.nnz(); e++)
+    {
+        int k = a.col[e];
+        products += b.row_ptr[k + 1] - b.row_ptr[k];
+    }
+    return products;
+}

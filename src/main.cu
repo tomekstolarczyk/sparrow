@@ -6,9 +6,6 @@
 #include "matrix_market_reader.h"
 #include "sparse_formats.h"
 #include "spmm_cpu.h"
-#include "spmm_gpu.h"
-#include "spmv_cpu.h"
-#include "cuda_check.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
@@ -87,54 +84,33 @@ static bool testSpmmCpu()
     return true;
 }
 
-// Copies C from the GPU (the blocking copy also waits for the kernel) and compares it with the CPU
-static bool checkSpmm(const char* name, const float* d_c, size_t cSize,
-                      const std::vector<float>& cCpu, const std::vector<float>& absSum)
+// SpMM with random A (n x m) and B (m x p): generates them (measuring the time), then
+// checks and measures all SpMM kernels
+static bool benchmarkSpmmRandom(int n, int m, int p, float densityA, float densityB, unsigned seed)
 {
-    std::vector<float> cGpu;
-    copyToHost(d_c, cSize, cGpu);
-    printf("    %-12s", name);
-    return compareResults(cGpu, cCpu, absSum, 1e-5f);
+    double start = cpuTimeMs();
+    CooMatrix a = generateRandom(n, m, densityA, seed);
+    CooMatrix b = generateRandom(m, p, densityB, seed + 1);
+    double generateMs = cpuTimeMs() - start;
+
+    printf("SpMM random: A %d x %d (%.1f per row, nnz = %d), B %d x %d (%.1f per row, nnz = %d), "
+           "generated in %.1f ms\n",
+           n, m, static_cast<double>(a.nnz()) / n, a.nnz(),
+           m, p, static_cast<double>(b.nnz()) / m, b.nnz(), generateMs);
+    return benchmarkSpmm(a, b);
 }
 
-// SpMM on the GPU (all four variants) against the CPU, for random A (n x m) and B (m x p)
-static bool testSpmmGpu(int n, int m, int p, float densityA, float densityB, unsigned seed)
+// SpMM with banded A (n x n) and B (n x p), both with the same half-width
+static bool benchmarkSpmmBanded(int n, int p, int halfWidth, unsigned seed)
 {
-    CooMatrix aCoo = generateRandom(n, m, densityA, seed);
-    CooMatrix bCoo = generateRandom(m, p, densityB, seed + 1);
-    CsrMatrix a = cooToCsr(aCoo);
-    CsrMatrix b = cooToCsr(bCoo);
-    printf("SpMM: A %d x %d (%.1f per row), B %d x %d (%.1f per row)\n",
-           n, m, static_cast<double>(a.nnz()) / n, m, p, static_cast<double>(b.nnz()) / m);
+    double start = cpuTimeMs();
+    CooMatrix a = generateBanded(n, n, halfWidth, seed);
+    CooMatrix b = generateBanded(n, p, halfWidth, seed + 1);
+    double generateMs = cpuTimeMs() - start;
 
-    std::vector<float> cCpu;
-    std::vector<float> absSum;
-    spmmCpu(a, b, cCpu);
-    spmmAbsSums(a, b, absSum);
-
-    size_t cSize = static_cast<size_t>(n) * p;
-    float* d_c = static_cast<float*>(deviceAlloc(cSize * sizeof(float)));
-    bool ok = true;
-
-    DeviceCoo d_aCoo = uploadCoo(aCoo);
-    DeviceCoo d_bCoo = uploadCoo(bCoo);
-    spmmCoo(d_aCoo, d_bCoo, d_c);
-    ok = checkSpmm("COO", d_c, cSize, cCpu, absSum) && ok;
-
-    DeviceCsr d_aCsr = uploadCsr(a);
-    DeviceCsr d_bCsr = uploadCsr(b);
-    spmmCsrScalar(d_aCsr, d_bCsr, d_c);
-    ok = checkSpmm("CSR scalar", d_c, cSize, cCpu, absSum) && ok;
-    spmmCsrVector(d_aCsr, d_bCsr, d_c);
-    ok = checkSpmm("CSR vector", d_c, cSize, cCpu, absSum) && ok;
-
-    DeviceCsc d_aCsc = uploadCsc(cooToCsc(aCoo));
-    DeviceCsc d_bCsc = uploadCsc(cooToCsc(bCoo));
-    spmmCsc(d_aCsc, d_bCsc, d_c);
-    ok = checkSpmm("CSC", d_c, cSize, cCpu, absSum) && ok;
-
-    freeAllDevice();
-    return ok;
+    printf("SpMM banded: A %d x %d, B %d x %d, half-width %d (nnz A = %d, B = %d), generated in %.1f ms\n",
+           n, n, n, p, halfWidth, a.nnz(), b.nnz(), generateMs);
+    return benchmarkSpmm(a, b);
 }
 
 // Random matrix: generates it (measuring the time), then checks and measures all kernels
@@ -187,12 +163,6 @@ int main(int argc, char** argv)
     // 0. SpMM on the CPU, example computed by hand
     allOk = testSpmmCpu() && allOk;
 
-    // SpMM on the GPU: short rows of B (10 per row) and long rows (300 per row, > 32)
-    allOk = testSpmmGpu(10000, 1000, 1000, 0.01f, 0.01f, 11) && allOk;
-    allOk = testSpmmGpu(10000, 1000, 3000, 0.01f, 0.1f, 13) && allOk;
-    // very sparse B (1 per row): many empty rows and columns of B
-    allOk = testSpmmGpu(10000, 1000, 1000, 0.01f, 0.001f, 15) && allOk;
-
     // 1. small example with a known result: x = (1, 2, 3, 4) gives y = (-11, 6, 9.5, 0, 18)
     CooMatrix example;
     if (!readMatrixMarket("data/example.mtx", example))
@@ -211,6 +181,17 @@ int main(int argc, char** argv)
     // 3. banded: narrow band (3 per row) and wide band (65 per row, 32M nonzeros)
     allOk = benchmarkBanded(1000000, 1000000, 1, 5) && allOk;
     allOk = benchmarkBanded(500000, 500000, 32, 7) && allOk;
+
+    // 4. SpMM, small checks first: short rows of B (10), long rows (300, > 32),
+    //    very sparse B (1 per row: many empty rows and columns)
+    allOk = benchmarkSpmmRandom(10000, 1000, 1000, 0.01f, 0.01f, 11) && allOk;
+    allOk = benchmarkSpmmRandom(10000, 1000, 3000, 0.01f, 0.1f, 13) && allOk;
+    allOk = benchmarkSpmmRandom(10000, 1000, 1000, 0.01f, 0.001f, 15) && allOk;
+
+    // 5. SpMM at the size from the task: A with 1M nonzeros, B 1000 x 1000
+    allOk = benchmarkSpmmRandom(100000, 1000, 1000, 0.01f, 0.01f, 17) && allOk;
+    allOk = benchmarkSpmmRandom(100000, 1000, 1000, 0.01f, 0.1f, 19) && allOk;
+    allOk = benchmarkSpmmBanded(10000, 10000, 8, 21) && allOk;
 
     if (allOk)
     {
