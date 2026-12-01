@@ -87,12 +87,24 @@ static bool testSpmmCpu()
     return true;
 }
 
-// SpMM on the GPU (CSR) against the CPU, for random A (n x m) and B (m x p)
-static bool testSpmmCsr(int n, int m, int p, float densityA, float densityB, unsigned seed)
+// Copies C from the GPU (the blocking copy also waits for the kernel) and compares it with the CPU
+static bool checkSpmm(const char* name, const float* d_c, size_t cSize,
+                      const std::vector<float>& cCpu, const std::vector<float>& absSum)
 {
-    CsrMatrix a = cooToCsr(generateRandom(n, m, densityA, seed));
-    CsrMatrix b = cooToCsr(generateRandom(m, p, densityB, seed + 1));
-    printf("SpMM CSR: A %d x %d (%.1f per row), B %d x %d (%.1f per row)\n",
+    std::vector<float> cGpu;
+    copyToHost(d_c, cSize, cGpu);
+    printf("    %-12s", name);
+    return compareResults(cGpu, cCpu, absSum, 1e-5f);
+}
+
+// SpMM on the GPU (all four variants) against the CPU, for random A (n x m) and B (m x p)
+static bool testSpmmGpu(int n, int m, int p, float densityA, float densityB, unsigned seed)
+{
+    CooMatrix aCoo = generateRandom(n, m, densityA, seed);
+    CooMatrix bCoo = generateRandom(m, p, densityB, seed + 1);
+    CsrMatrix a = cooToCsr(aCoo);
+    CsrMatrix b = cooToCsr(bCoo);
+    printf("SpMM: A %d x %d (%.1f per row), B %d x %d (%.1f per row)\n",
            n, m, static_cast<double>(a.nnz()) / n, m, p, static_cast<double>(b.nnz()) / m);
 
     std::vector<float> cCpu;
@@ -100,18 +112,27 @@ static bool testSpmmCsr(int n, int m, int p, float densityA, float densityB, uns
     spmmCpu(a, b, cCpu);
     spmmAbsSums(a, b, absSum);
 
-    DeviceCsr d_a = uploadCsr(a);
-    DeviceCsr d_b = uploadCsr(b);
     size_t cSize = static_cast<size_t>(n) * p;
     float* d_c = static_cast<float*>(deviceAlloc(cSize * sizeof(float)));
+    bool ok = true;
 
-    spmmCsr(d_a, d_b, d_c);
+    DeviceCoo d_aCoo = uploadCoo(aCoo);
+    DeviceCoo d_bCoo = uploadCoo(bCoo);
+    spmmCoo(d_aCoo, d_bCoo, d_c);
+    ok = checkSpmm("COO", d_c, cSize, cCpu, absSum) && ok;
 
-    // the blocking copy also waits for the kernel to finish
-    std::vector<float> cGpu;
-    copyToHost(d_c, cSize, cGpu);
+    DeviceCsr d_aCsr = uploadCsr(a);
+    DeviceCsr d_bCsr = uploadCsr(b);
+    spmmCsrScalar(d_aCsr, d_bCsr, d_c);
+    ok = checkSpmm("CSR scalar", d_c, cSize, cCpu, absSum) && ok;
+    spmmCsrVector(d_aCsr, d_bCsr, d_c);
+    ok = checkSpmm("CSR vector", d_c, cSize, cCpu, absSum) && ok;
 
-    bool ok = compareResults(cGpu, cCpu, absSum, 1e-5f);
+    DeviceCsc d_aCsc = uploadCsc(cooToCsc(aCoo));
+    DeviceCsc d_bCsc = uploadCsc(cooToCsc(bCoo));
+    spmmCsc(d_aCsc, d_bCsc, d_c);
+    ok = checkSpmm("CSC", d_c, cSize, cCpu, absSum) && ok;
+
     freeAllDevice();
     return ok;
 }
@@ -166,9 +187,11 @@ int main(int argc, char** argv)
     // 0. SpMM on the CPU, example computed by hand
     allOk = testSpmmCpu() && allOk;
 
-    // SpMM CSR on the GPU: short rows of B (10 per row) and long rows (300 per row, > 32)
-    allOk = testSpmmCsr(10000, 1000, 1000, 0.01f, 0.01f, 11) && allOk;
-    allOk = testSpmmCsr(10000, 1000, 3000, 0.01f, 0.1f, 13) && allOk;
+    // SpMM on the GPU: short rows of B (10 per row) and long rows (300 per row, > 32)
+    allOk = testSpmmGpu(10000, 1000, 1000, 0.01f, 0.01f, 11) && allOk;
+    allOk = testSpmmGpu(10000, 1000, 3000, 0.01f, 0.1f, 13) && allOk;
+    // very sparse B (1 per row): many empty rows and columns of B
+    allOk = testSpmmGpu(10000, 1000, 1000, 0.01f, 0.001f, 15) && allOk;
 
     // 1. small example with a known result: x = (1, 2, 3, 4) gives y = (-11, 6, 9.5, 0, 18)
     CooMatrix example;
