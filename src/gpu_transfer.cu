@@ -24,6 +24,12 @@ void copyToHost(const float* d_src, size_t count, std::vector<float>& host)
     CUDA_CHECK(cudaMemcpy(host.data(), d_src, count * sizeof(float), cudaMemcpyDeviceToHost));
 }
 
+void copyToHost(const int* d_src, size_t count, std::vector<int>& host)
+{
+    host.resize(count);
+    CUDA_CHECK(cudaMemcpy(host.data(), d_src, count * sizeof(int), cudaMemcpyDeviceToHost));
+}
+
 DeviceCoo uploadCoo(const CooMatrix& coo)
 {
     DeviceCoo d_coo;

@@ -41,6 +41,7 @@ float* copyToDevice(const std::vector<float>& host);
 
 // Device -> host: copies count floats into host (resized to count)
 void copyToHost(const float* d_src, size_t count, std::vector<float>& host);
+void copyToHost(const int* d_src, size_t count, std::vector<int>& host);
 
 // Copy a whole matrix to the GPU, array by array
 DeviceCoo uploadCoo(const CooMatrix& coo);

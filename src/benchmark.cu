@@ -6,6 +6,7 @@
 #include "cuda_check.h"
 #include "gpu_transfer.h"
 #include "spmm_cpu.h"
+#include "spmm_cusparse.h"
 #include "spmm_gpu.h"
 #include "spmv_cpu.h"
 #include "spmv_cusparse.h"
@@ -376,6 +377,29 @@ static double spmmMinimalBytes(SpmmKernel kernel, const CooMatrix& a, const CooM
     return csrBytes(a.rows, a.nnz()) + csrBytes(b.rows, b.nnz()) + writeC;
 }
 
+// Checks the cuSPARSE SpGEMM result (C in CSR) against the CPU: copies it to the host,
+// spreads it into a dense matrix and compares it like our dense C
+static bool checkCusparseSpgemm(const CusparseSpgemm& s, const std::vector<float>& cCpu,
+                                const std::vector<float>& absSum)
+{
+    std::vector<int> rowPtr;
+    std::vector<int> col;
+    std::vector<float> val;
+    copyToHost(s.cRowPtr, s.rows + 1, rowPtr);
+    copyToHost(s.cCol, s.nnzC, col);
+    copyToHost(s.cVal, s.nnzC, val);
+
+    std::vector<float> cDense(static_cast<size_t>(s.rows) * s.cols, 0.0f);
+    for (int i = 0; i < s.rows; i++)
+    {
+        for (int e = rowPtr[i]; e < rowPtr[i + 1]; e++)
+        {
+            cDense[static_cast<size_t>(i) * s.cols + col[e]] = val[e];
+        }
+    }
+    return compareResults(cDense, cCpu, absSum, TOLERANCE);
+}
+
 bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b)
 {
     if (a.cols != b.rows)
@@ -449,6 +473,12 @@ bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b)
         allOk = checkGpuResult(d.c, cCpu, absSum) && allOk;
     }
 
+    // cuSPARSE SpGEMM on the same CSR arrays: the first run allocates its buffers and C
+    CusparseSpgemm spgemm = cusparseSpgemmSetup(d.aCsr, d.bCsr);
+    cusparseSpgemmRun(spgemm);
+    printf("    %-12s", "cuSPARSE*");
+    allOk = checkCusparseSpgemm(spgemm, cCpu, absSum) && allOk;
+
     // device -> host: the whole C comes back
     std::vector<float> cGpu;
     startGpuTimer(timer);
@@ -474,6 +504,20 @@ bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b)
 
         printResultLine(KERNEL_NAMES[k], ms, flops, spmmMinimalBytes(kernel, a, b), true, peakGBs, cpuMs);
     }
+
+    // cuSPARSE: its least traffic is A and B in CSR plus C written as CSR (not dense)
+    startGpuTimer(timer);
+    for (int r = 0; r < SPMM_GPU_REPEATS; r++)
+    {
+        cusparseSpgemmRun(spgemm);
+    }
+    double spgemmMs = stopGpuTimer(timer) / SPMM_GPU_REPEATS;
+    double spgemmBytes = csrBytes(a.rows, a.nnz()) + csrBytes(b.rows, b.nnz())
+                         + csrBytes(a.rows, static_cast<int>(spgemm.nnzC));
+    printResultLine("cuSPARSE*", spgemmMs, flops, spgemmBytes, true, peakGBs, cpuMs);
+    printf("  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = %lld (%.1f%% of C), our kernels give a dense C\n",
+           spgemm.nnzC, 100.0 * spgemm.nnzC / cSize);
+    cusparseSpgemmDestroy(spgemm);
 
     if (spmmMinimalBytes(SPMM_CSR_SCALAR, a, b) < l2CacheBytes())
     {
