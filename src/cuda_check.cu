@@ -7,6 +7,9 @@
 // all GPU memory allocated so far and not freed yet
 static std::vector<void*> deviceAllocations;
 
+// the cuSPARSE handle, nullptr until the first use
+static cusparseHandle_t handle = nullptr;
+
 void* deviceAlloc(size_t bytes)
 {
     void* ptr = nullptr;
@@ -28,7 +31,22 @@ bool freeAllDevice()
         }
     }
     deviceAllocations.clear();
+
+    if (handle != nullptr)
+    {
+        cusparseDestroy(handle);
+        handle = nullptr;
+    }
     return allFreed;
+}
+
+cusparseHandle_t cusparseHandle()
+{
+    if (handle == nullptr)
+    {
+        CUSPARSE_CHECK(cusparseCreate(&handle));
+    }
+    return handle;
 }
 
 void cudaFail(cudaError_t err, const char* call, const char* file, int line)
@@ -39,6 +57,20 @@ void cudaFail(cudaError_t err, const char* call, const char* file, int line)
 
     // after a serious error the GPU is left in a broken state and even cudaFree fails;
     // only then resetting the device is the way to release everything
+    if (!freeAllDevice())
+    {
+        cudaDeviceReset();
+    }
+
+    exit(EXIT_FAILURE);
+}
+
+void cusparseFail(cusparseStatus_t status, const char* call, const char* file, int line)
+{
+    fprintf(stderr, "cuSPARSE error %d at %s:%d\n", static_cast<int>(status), file, line);
+    fprintf(stderr, "  call:    %s\n", call);
+    fprintf(stderr, "  message: %s\n", cusparseGetErrorString(status));
+
     if (!freeAllDevice())
     {
         cudaDeviceReset();

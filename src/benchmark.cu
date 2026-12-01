@@ -8,6 +8,7 @@
 #include "spmm_cpu.h"
 #include "spmm_gpu.h"
 #include "spmv_cpu.h"
+#include "spmv_cusparse.h"
 #include "spmv_gpu.h"
 
 // relative tolerance of the GPU vs CPU comparison
@@ -18,16 +19,21 @@ static const int CPU_REPEATS = 10;
 static const int SPMM_GPU_REPEATS = 20;
 static const int SPMM_CPU_REPEATS = 3;
 
-// The four SpMV kernels, numbered so that they can be run in a loop
+// The four SpMV kernels and cuSPARSE in the three formats, numbered so that they can be run in a loop
 enum SpmvKernel
 {
     SPMV_COO,
     SPMV_CSR_SCALAR,
     SPMV_CSR_VECTOR,
-    SPMV_CSC
+    SPMV_CSC,
+    SPMV_CUSPARSE_COO,
+    SPMV_CUSPARSE_CSR,
+    SPMV_CUSPARSE_CSC
 };
-static const int KERNEL_COUNT = 4;
-static const char* const KERNEL_NAMES[KERNEL_COUNT] = {"COO", "CSR scalar", "CSR vector", "CSC"};
+static const int KERNEL_COUNT = 4; // our kernels, also used by SpMM
+static const int SPMV_VARIANT_COUNT = 7; // our kernels + cuSPARSE
+static const char* const KERNEL_NAMES[SPMV_VARIANT_COUNT] = {"COO", "CSR scalar", "CSR vector", "CSC",
+                                                             "cuSPARSE COO", "cuSPARSE CSR", "cuSPARSE CSC"};
 
 // The matrix in all three formats, x and y, all in GPU memory
 struct SpmvGpuData
@@ -37,6 +43,11 @@ struct SpmvGpuData
     DeviceCsc csc;
     float* x = nullptr;
     float* y = nullptr;
+
+    // cuSPARSE on the same arrays
+    CusparseSpmv cusparseCoo;
+    CusparseSpmv cusparseCsr;
+    CusparseSpmv cusparseCsc;
 };
 
 // Starts one kernel (does not wait for it)
@@ -55,6 +66,15 @@ static void runSpmv(SpmvKernel kernel, const SpmvGpuData& d)
             break;
         case SPMV_CSC:
             spmvCsc(d.csc, d.x, d.y);
+            break;
+        case SPMV_CUSPARSE_COO:
+            cusparseSpmvRun(d.cusparseCoo);
+            break;
+        case SPMV_CUSPARSE_CSR:
+            cusparseSpmvRun(d.cusparseCsr);
+            break;
+        case SPMV_CUSPARSE_CSC:
+            cusparseSpmvRun(d.cusparseCsc);
             break;
     }
 }
@@ -139,11 +159,11 @@ static double minimalBytes(SpmvKernel kernel, int rows, int cols, int nnz)
 {
     double vectors = 4.0 * cols + 4.0 * rows; // read x, write y
 
-    if (kernel == SPMV_COO)
+    if (kernel == SPMV_COO || kernel == SPMV_CUSPARSE_COO)
     {
         return cooBytes(nnz) + vectors;
     }
-    if (kernel == SPMV_CSC)
+    if (kernel == SPMV_CSC || kernel == SPMV_CUSPARSE_CSC)
     {
         return cscBytes(cols, nnz) + vectors;
     }
@@ -233,6 +253,11 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
     d.x = copyToDevice(x);
     d.y = static_cast<float*>(deviceAlloc(rows * sizeof(float)));
 
+    // cuSPARSE: describe our arrays and allocate its work buffers (once, not measured)
+    d.cusparseCoo = cusparseSpmvCoo(d.coo, d.x, d.y);
+    d.cusparseCsr = cusparseSpmvCsr(d.csr, d.x, d.y);
+    d.cusparseCsc = cusparseSpmvCsc(d.csc, d.x, d.y);
+
     printf("  CPU: conversions %.1f ms, SpMV %.3f ms\n", convertMs, cpuMs);
     printf("  host -> device: COO %.1f ms, CSR %.1f ms, CSC %.1f ms\n",
            uploadCooMs, uploadCsrMs, uploadCscMs);
@@ -240,7 +265,7 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
     // 4. the first run of every kernel: warm-up and the check against the CPU
     bool allOk = true;
     printf("  check against the CPU:\n");
-    for (int k = 0; k < KERNEL_COUNT; k++)
+    for (int k = 0; k < SPMV_VARIANT_COUNT; k++)
     {
         printf("    %-12s", KERNEL_NAMES[k]);
         fillWithNan(d.y, rows);
@@ -260,7 +285,7 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
     printf("  %-14s %10s %9s %9s %8s %9s\n", "", "time [ms]", "GFLOP/s", "GB/s", "% peak", "vs CPU");
     printResultLine("CPU", cpuMs, 2.0 * nnz, minimalBytes(SPMV_CSR_SCALAR, rows, cols, nnz), false, peakGBs, cpuMs);
 
-    for (int k = 0; k < KERNEL_COUNT; k++)
+    for (int k = 0; k < SPMV_VARIANT_COUNT; k++)
     {
         SpmvKernel kernel = static_cast<SpmvKernel>(k);
 
@@ -281,6 +306,9 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
         printf("  note: the matrix fits in the L2 cache, %% peak is too high\n");
     }
 
+    cusparseSpmvDestroy(d.cusparseCoo);
+    cusparseSpmvDestroy(d.cusparseCsr);
+    cusparseSpmvDestroy(d.cusparseCsc);
     freeAllDevice();
     return allOk;
 }
