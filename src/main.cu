@@ -5,6 +5,7 @@
 #include "matrix_generator.h"
 #include "matrix_market_reader.h"
 #include "sparse_formats.h"
+#include "spmm_cpu.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
@@ -37,6 +38,50 @@ static void printDense(const CooMatrix& coo)
         printf("\n");
     }
     printf("nnz = %d\n\n", coo.nnz());
+}
+
+// SpMM on the CPU 
+static bool testSpmmCpu()
+{
+    CooMatrix a;
+    a.rows = 3;
+    a.cols = 3;
+    a.row = {0, 0, 1, 2};
+    a.col = {0, 2, 1, 0};
+    a.val = {1, 2, 3, 4};
+
+    CooMatrix b;
+    b.rows = 3;
+    b.cols = 4;
+    b.row = {0, 0, 1, 1, 2};
+    b.col = {0, 3, 1, 2, 2};
+    b.val = {5, 6, 7, 8, 9};
+
+    std::vector<float> c;
+    spmmCpu(cooToCsr(a), cooToCsr(b), c);
+
+    std::vector<float> expected = {5, 0, 18, 6,
+                                   0, 21, 24, 0,
+                                   20, 0, 0, 24};
+
+    printf("SpMM CPU, 3x3 times 3x4:\n");
+    for (int i = 0; i < a.rows; i++)
+    {
+        for (int j = 0; j < b.cols; j++)
+        {
+            printf(" %4.0f", c[static_cast<size_t>(i) * b.cols + j]);
+        }
+        printf("\n");
+    }
+
+    // small integers are exact in float, so == is fine here
+    if (c != expected)
+    {
+        printf("  WRONG: different from the result computed by hand\n\n");
+        return false;
+    }
+    printf("  OK\n\n");
+    return true;
 }
 
 // Random matrix: generates it (measuring the time), then checks and measures all kernels
@@ -85,6 +130,9 @@ int main(int argc, char** argv)
     }
 
     bool allOk = true;
+
+    // 0. SpMM on the CPU, example computed by hand
+    allOk = testSpmmCpu() && allOk;
 
     // 1. small example with a known result: x = (1, 2, 3, 4) gives y = (-11, 6, 9.5, 0, 18)
     CooMatrix example;
