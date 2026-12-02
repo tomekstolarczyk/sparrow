@@ -123,6 +123,8 @@ dzielą się tym wierszem.
 
 ## 5. Co jest inaczej niż w dokumentacji wstępnej
 
+Dokumentacja wstępna: [docs/preliminary-documentation.pdf](docs/preliminary-documentation.pdf).
+
 - Druga macierz jest rzadka, więc SpMM jest napisane od nowa: zamiast bloków 32 × 8 z gęstą B
   są 4 warianty z warpem opisane w punkcie 4.
 - Wynik C jest gęsty, bo iloczyn rzadkich macierzy szybko się zagęszcza (zmierzone: A 1% × B 10% daje C
@@ -280,6 +282,13 @@ Jedno uruchomienie wypisuje opis danych, czasy etapów (generowanie lub wczytani
 kopiowanie na GPU i z powrotem), wynik sprawdzenia każdego wariantu z CPU, a na końcu tabelę: czas, GFLOP/s,
 GB/s, % przepustowości teoretycznej i przyspieszenie względem CPU. Mały wynik jest wypisywany w całości.
 
+### Poprawność i obsługa błędów
+
+Wynik każdego wariantu porównywany jest z CPU. GPU sumuje w innej kolejności, a `float` zaokrągla, więc
+dopuszczamy małą różnicę, liczoną względem sumy wartości bezwzględnych składników (a nie samego wyniku, który
+może wyjść bliski zera, gdy składniki się znoszą). Każde wywołanie CUDA i cuSPARSE jest sprawdzane; przy
+błędzie program wypisuje, gdzie wystąpił, zwalnia całą pamięć GPU i kończy działanie.
+
 ---
 
 ## 8. Struktura projektu
@@ -306,21 +315,13 @@ kernele i cuSPARSE → porównaj i zmierz.
 
 ---
 
-## 9. Poprawność i obsługa błędów
+## 9. Źródła
 
-Wynik każdego wariantu porównywany jest z CPU. GPU sumuje w innej kolejności, a `float` zaokrągla, więc
-dopuszczamy małą różnicę, liczoną względem sumy wartości bezwzględnych składników (a nie samego wyniku, który
-może wyjść bliski zera, gdy składniki się znoszą). Każde wywołanie CUDA i cuSPARSE jest sprawdzane; przy
-błędzie program wypisuje, gdzie wystąpił, zwalnia całą pamięć GPU i kończy działanie.
-
----
-
-## 10. Źródła
-
+- K. Kaczmarski, *Procesory graficzne w zastosowaniach obliczeniowych*, slajdy do wykładu, MiNI PW,
+  semestr zimowy 2026/2027.
 - N. Bell, M. Garland, *Implementing Sparse Matrix-Vector Multiplication on Throughput-Oriented Processors*,
   SC'09, 2009.
 - W. Hwu, D. Kirk, I. El Hajj, *Programming Massively Parallel Processors*, wyd. 5, rozdz. *Sparse matrix
   computation*.
-- K. Kaczmarski, *Procesory graficzne w zastosowaniach obliczeniowych*, slajdy do wykładu, MiNI PW.
 - NVIDIA, *cuSPARSE Library*: https://docs.nvidia.com/cuda/cusparse/
 - NIST, *Matrix Market Exchange Formats*: https://math.nist.gov/MatrixMarket/formats.html
