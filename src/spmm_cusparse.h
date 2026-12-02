@@ -4,38 +4,38 @@
 
 #include "gpu_transfer.h"
 
-// C = A B with cuSPARSE SpGEMM, the library we compare our SpMM with.
-// Note: its result C is sparse (CSR), ours is dense. 
+// C = A B biblioteka cuSPARSE (SpGEMM czyli rzadka razy rzadka), do porownania z naszym SpMM
+// uwaga: C z cuSPARSE jest rzadkie (CSR), nasze jest geste
 
-// Everything cuSPARSE SpGEMM needs, kept between runs so that the measured runs do not allocate
+// wszystko czego potrzebuje cuSPARSE SpGEMM, trzymane miedzy uruchomieniami
 struct CusparseSpgemm
 {
     cusparseSpMatDescr_t a = nullptr;
     cusparseSpMatDescr_t b = nullptr;
-    int rows = 0;  // rows of C = rows of A
-    int cols = 0;  // columns of C = columns of B
+    int rows = 0;  // wiersze C = wiersze A
+    int cols = 0;  // kolumny C = kolumny B
 
-    // the result C in CSR, in GPU memory
+    // wynik C w CSR, w pamieci GPU
     int* cRowPtr = nullptr;
     int* cCol = nullptr;
     float* cVal = nullptr;
-    long long nnzC = 0;      // nonzeros of C after the last run
-    long long capacity = 0;  // how many nonzeros cCol and cVal can hold
+    long long nnzC = 0; // niezera C
 
-    // work buffers of the two passes
+    // bufory robocze krokow 2 i 3
     void* buffer1 = nullptr;
-    size_t buffer1Bytes = 0;
     void* buffer2 = nullptr;
-    size_t buffer2Bytes = 0;
 };
 
-// Setup, done once before the measurement: describe A and B, allocate the row pointers of C
+// raz przed pomiarem to co sie nie zmienia: opisy naszych A i B w CSR (bez kopiowania) i row_ptr macierzy C
 CusparseSpgemm cusparseSpgemmSetup(const DeviceCsr& d_a, const DeviceCsr& d_b);
 
-// One whole C = A B: estimation, computation, copy into cRowPtr / cCol / cVal.
-// The first run also allocates the buffers and C; later runs reuse them.
-// Waits for the GPU once (it has to know nnz(C) before the copy).
+// cale C = A B, za kazdym razem od zera (wolane 20 razy w pomiarze), w 4 krokach:
+// 1. opis C, o ktorym na poczatku nie wiadomo ile ma niezer
+// 2. workEstimation: GPU szacuje prace
+// 3. compute: GPU liczy C we wlasnym buforze, po tym zna liczbe niezer C
+// 4. CPU pyta o liczbe niezer (tu jedyny raz czeka na GPU), alokuje col i val,
+//    a copy przepisuje do nich wynik z bufora
 void cusparseSpgemmRun(CusparseSpgemm& s);
 
-// Destroys the descriptions (GPU memory is freed with the rest by freeAllDevice)
+// na koniec niszczymy opisy A i B (pamiec zwalnia freeAllDevice)
 void cusparseSpgemmDestroy(CusparseSpgemm& s);

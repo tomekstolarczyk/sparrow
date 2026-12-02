@@ -4,7 +4,7 @@
 
 #include "sparse_formats.h"
 
-// jedno uruchomienie dla SpMM albo SpMM
+// jedno uruchomienie dla SpMV albo SpMM
 // zawsze w 5 etapach:
 //   1. konwersje COO -> CSR i CSC na CPU
 //   2. wynik i czas na CPU

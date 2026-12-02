@@ -4,17 +4,17 @@
 
 #include "gpu_resources.h"
 
-// y = alpha * A x + beta * y; we want y = A x
+// y = alpha * A x + beta * y, chcemy y = A x
 static const float ALPHA = 1.0f;
 static const float BETA = 0.0f;
 
-// The part common to all formats: descriptions of x and y, and the work buffer
+// czesc wspolna dla wszystkich formatow: opisy x i y i bufor roboczy
 static void finishSetup(CusparseSpmv& s, int rows, int cols, float* d_x, float* d_y)
 {
     CUSPARSE_CHECK(cusparseCreateDnVec(&s.x, cols, d_x, CUDA_R_32F));
     CUSPARSE_CHECK(cusparseCreateDnVec(&s.y, rows, d_y, CUDA_R_32F));
 
-    // cuSPARSE says how much GPU memory it needs for its work, we allocate it
+    // cuSPARSE mowi ile pamieci GPU potrzebuje do pracy, my ja alokujemy
     size_t bufferBytes = 0;
     CUSPARSE_CHECK(cusparseSpMV_bufferSize(cusparseHandle(), CUSPARSE_OPERATION_NON_TRANSPOSE,
                                            &ALPHA, s.a, s.x, &BETA, s.y, CUDA_R_32F,
@@ -59,7 +59,6 @@ CusparseSpmv cusparseSpmvCsc(const DeviceCsc& d_csc, float* d_x, float* d_y)
 
 void cusparseSpmvRun(const CusparseSpmv& s)
 {
-    // beta = 0: y is overwritten, so (unlike our COO and CSC) no zeroing of y is needed
     CUSPARSE_CHECK(cusparseSpMV(cusparseHandle(), CUSPARSE_OPERATION_NON_TRANSPOSE,
                                 &ALPHA, s.a, s.x, &BETA, s.y, CUDA_R_32F,
                                 CUSPARSE_SPMV_ALG_DEFAULT, s.buffer));
@@ -70,7 +69,4 @@ void cusparseSpmvDestroy(CusparseSpmv& s)
     CUSPARSE_CHECK(cusparseDestroySpMat(s.a));
     CUSPARSE_CHECK(cusparseDestroyDnVec(s.x));
     CUSPARSE_CHECK(cusparseDestroyDnVec(s.y));
-    s.a = nullptr;
-    s.x = nullptr;
-    s.y = nullptr;
 }

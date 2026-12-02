@@ -4,11 +4,9 @@
 
 #include "gpu_transfer.h"
 
-// y = A x with cuSPARSE (cusparseSpMV), the library we compare our kernels with.
-// cuSPARSE gets pointers to OUR arrays already on the GPU, without any copy: our SoA arrays
-// (int indices from 0, float values, COO sorted by row) are exactly its COO, CSR and CSC formats.
+// y = A x biblioteka cuSPARSE, do porownania z naszymi kernelami
 
-// Everything cuSPARSE needs for one SpMV: descriptions of A, x and y, and its work buffer
+// wszystko czego cuSPARSE potrzebuje do jednego SpMV: opisy A, x i y i bufor roboczy
 struct CusparseSpmv
 {
     cusparseSpMatDescr_t a = nullptr;
@@ -17,13 +15,16 @@ struct CusparseSpmv
     void* buffer = nullptr;
 };
 
-// Setup, done once before the measurement: describe the arrays and allocate the work buffer
+// wszystko dziala w 4 krokach: 
+
+// 1. opisujemy A, x i y: cuSPARSE dostaje wskazniki do NASZYCH tablic na GPU, bez kopiowania
+// 2. pytamy ile pamieci roboczej potrzebuje i ja alokujemy (raz, poza pomiarem)
 CusparseSpmv cusparseSpmvCoo(const DeviceCoo& d_coo, float* d_x, float* d_y);
 CusparseSpmv cusparseSpmvCsr(const DeviceCsr& d_csr, float* d_x, float* d_y);
 CusparseSpmv cusparseSpmvCsc(const DeviceCsc& d_csc, float* d_x, float* d_y);
 
-// Starts y = A x (does not wait, like our kernels)
+// 3. cusparseSpMV liczy y = alpha * A x + beta * y, u nas alpha = 1 i beta = 0 czyli y = A x
 void cusparseSpmvRun(const CusparseSpmv& s);
 
-// Destroys the descriptions (the buffer is freed with the rest by freeAllDevice)
+// 4. na koniec niszczymy opisy (pamiec zwalnia freeAllDevice)
 void cusparseSpmvDestroy(CusparseSpmv& s);
