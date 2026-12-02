@@ -4,7 +4,15 @@
 
 #include "sparse_formats.h"
 
-// Which kernels to run: the "format" argument of the program (with cuSPARSE on the same format)
+// jedno uruchomienie dla SpMM albo SpMM
+// zawsze w 5 etapach:
+//   1. konwersje COO -> CSR i CSC na CPU
+//   2. wynik i czas na CPU
+//   3. kopiowanie na GPU, z czasem
+//   4. pierwszy przebieg kazdego wariantu: rozgrzewka i sprawdzenie z CPU, potem kopiowanie wyniku z powrotem
+//   5. pomiar: wiele przebiegow kazdego wariantu miedzy dwoma cudaEvent i tabela wynikow
+
+// ktore kernele odpalamy
 enum Format
 {
     FORMAT_COO,
@@ -13,16 +21,12 @@ enum Format
     FORMAT_ALL
 };
 
-// Time on the CPU clock in milliseconds
+// czas na zegarze CPU 
 double cpuTimeMs();
 
-// For one matrix: converts COO to CSR and CSC, computes the CPU reference, copies
-// everything to the GPU, checks every SpMV kernel of the chosen format against the CPU (this run is also
-// the warm-up), then measures every kernel and prints times and metrics.
-// Returns false if some kernel gave a wrong result.
+// dla jednej macierzy: konwersje COO na CSR i CSC, wynik CPU, kopiowanie wszystkiego na GPU,
+// sprawdzenie kazdego kernela wybranego formatu z CPU (rozgrzewka), potem pomiar
+// kazdego kernela i wypisanie czasow i metryk. zwraca false jesli jakis kernel dal zly wynik
 bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x, Format format);
-
-// The same for C = A B (A, B sparse, C dense): converts A and B, computes the CPU reference,
-// copies both matrices to the GPU in every format, checks and measures every SpMM kernel.
-// A.cols must be equal to B.rows. Returns false if some kernel gave a wrong result.
+// analogicznie to samo dla C = A B (A i B rzadkie, C geste)
 bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b, Format format);
