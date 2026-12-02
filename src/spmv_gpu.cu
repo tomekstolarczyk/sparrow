@@ -2,14 +2,13 @@
 
 #include "cuda_check.h"
 
-// threads in one block: 8 full warps of 32 threads 
+
 static const int BLOCK_SIZE = 256;
-
 static const int WARP_SIZE = 32; 
-static const unsigned FULL_MASK = 0xffffffffu; // mask for warp shuffles
+static const unsigned FULL_MASK = 0xffffffffu; // maska do shuffle: wszystkie 32 watki warpu
 
 
-// COO: one thread per nonzero, all nonzeros of row i add to the same y[i]
+// COO: watek na niezero, wszystkie niezera wiersza i dodaja do tego samego y[i]
 __global__ void cooKernel(int nnz,
                           const int* __restrict__ row,
                           const int* __restrict__ col,
@@ -17,7 +16,7 @@ __global__ void cooKernel(int nnz,
                           const float* __restrict__ x,
                           float* __restrict__ y)
 {
-    // global number of this thread = position of its nonzero in row/col/val
+    // globalny numer watku = pozycja jego niezera w row/col/val
     int e = blockIdx.x * blockDim.x + threadIdx.x;
 
     if (e < nnz)
@@ -28,22 +27,21 @@ __global__ void cooKernel(int nnz,
 
 void spmvCoo(const DeviceCoo& d_coo, const float* d_x, float* d_y)
 {
-    // the kernel only adds to y, so y has to start from zero
+    // kernel tylko dodaje do y wiec y musi zaczynac od zera
     CUDA_CHECK(cudaMemset(d_y, 0, d_coo.rows * sizeof(float)));
 
-    // no nonzeros: y = 0 is already the result, and a launch with 0 blocks would be an error
+    // brak niezer: y = 0 to juz wynik
     if (d_coo.nnz == 0)
     {
         return;
     }
 
-    // one thread per nonzero
     int blocks = (d_coo.nnz + BLOCK_SIZE - 1) / BLOCK_SIZE;
     cooKernel<<<blocks, BLOCK_SIZE>>>(d_coo.nnz, d_coo.row, d_coo.col, d_coo.val, d_x, d_y);
     CUDA_CHECK(cudaGetLastError());
 }
 
-// CSR scalar: one thread computes one row, with the same loop as spmv on CPU
+// CSR scalar: jeden watek liczy jeden wiersz, ta sama petla co SpMV na CPU
 __global__ void csrScalarKernel(int rows,
                                 const int* __restrict__ row_ptr,
                                 const int* __restrict__ col,
@@ -51,7 +49,7 @@ __global__ void csrScalarKernel(int rows,
                                 const float* __restrict__ x,
                                 float* __restrict__ y)
 {
-    // global number of this thread = number of its row
+    // globalny numer watku = numer jego wiersza
     int i = blockIdx.x * blockDim.x + threadIdx.x;
 
     if (i < rows)
@@ -67,15 +65,14 @@ __global__ void csrScalarKernel(int rows,
 
 void spmvCsrScalar(const DeviceCsr& d_csr, const float* d_x, float* d_y)
 {
-    // one thread per row
     int blocks = (d_csr.rows + BLOCK_SIZE - 1) / BLOCK_SIZE;
     csrScalarKernel<<<blocks, BLOCK_SIZE>>>(d_csr.rows, d_csr.row_ptr, d_csr.col, d_csr.val, d_x, d_y);
     CUDA_CHECK(cudaGetLastError());
 }
 
 
-// CSR vector: one warp computes one row. In every step the warp reads
-// 32 neighbouring nonzeros of the row at once, then the 32 partial sums are added up.
+// CSR vector: warp liczy jeden wiersz. w kazdym kroku warp czyta naraz 32 sasiednie niezera wiersza,
+// a na koncu 32 sumy czesciowe sa dodawane
 __global__ void csrVectorKernel(int rows,
                                 const int* __restrict__ row_ptr,
                                 const int* __restrict__ col,
@@ -84,19 +81,19 @@ __global__ void csrVectorKernel(int rows,
                                 float* __restrict__ y)
 {
     int thread = blockIdx.x * blockDim.x + threadIdx.x;
-    int i = thread / WARP_SIZE;    // global number of this warp = number of its row
-    int lane = thread % WARP_SIZE; // number of this thread inside its warp (0..31)
+    int i = thread / WARP_SIZE;    // globalny numer warpu = numer jego wiersza
+    int lane = thread % WARP_SIZE; // numer watku w warpie (0..31)
 
     if (i < rows)
     {
-        // 1. thread l takes nonzeros l, l+32, l+64, ... of the row
+        // 1. watek l bierze niezera l, l+32, l+64, ... wiersza
         float sum = 0.0f;
         for (int e = row_ptr[i] + lane; e < row_ptr[i + 1]; e += WARP_SIZE)
         {
             sum += val[e] * x[col[e]];
         }
 
-        // 2. add up the 32 partial sums in 5 steps (offset 16, 8, 4, 2, 1)
+        // 2. dodajemy 32 sumy czesciowe w 5 krokach (offset 16, 8, 4, 2, 1), suma calego wiersza konczy w watku 0
         for (int offset = WARP_SIZE / 2; offset > 0; offset /= 2)
         {
             sum += __shfl_down_sync(FULL_MASK, sum, offset);
@@ -111,14 +108,13 @@ __global__ void csrVectorKernel(int rows,
 
 void spmvCsrVector(const DeviceCsr& d_csr, const float* d_x, float* d_y)
 {
-    // one warp per row, so 256 / 32 = 8 rows per block
     int rowsPerBlock = BLOCK_SIZE / WARP_SIZE;
     int blocks = (d_csr.rows + rowsPerBlock - 1) / rowsPerBlock;
     csrVectorKernel<<<blocks, BLOCK_SIZE>>>(d_csr.rows, d_csr.row_ptr, d_csr.col, d_csr.val, d_x, d_y);
     CUDA_CHECK(cudaGetLastError());
 }
 
-// CSC: one thread per column. 
+// CSC: watek na kolumne
 __global__ void cscKernel(int cols,
                           const int* __restrict__ col_ptr,
                           const int* __restrict__ row,
@@ -126,12 +122,12 @@ __global__ void cscKernel(int cols,
                           const float* __restrict__ x,
                           float* __restrict__ y)
 {
-    // global number of this thread = number of its column
+    // globalny numer watku = numer jego kolumny
     int c = blockIdx.x * blockDim.x + threadIdx.x;
 
     if (c < cols)
     {
-        float xc = x[c]; // the whole column is multiplied by the same x[c]
+        float xc = x[c]; // cala kolumna jest mnozona przez to samo x[c]
         for (int e = col_ptr[c]; e < col_ptr[c + 1]; e++)
         {
             atomicAdd(&y[row[e]], val[e] * xc);
@@ -141,10 +137,9 @@ __global__ void cscKernel(int cols,
 
 void spmvCsc(const DeviceCsc& d_csc, const float* d_x, float* d_y)
 {
-    // the kernel only adds to y, so y has to start from zero
+    // kernel tylko dodaje do y wiec y musi zaczynac od zera
     CUDA_CHECK(cudaMemset(d_y, 0, d_csc.rows * sizeof(float)));
 
-    // one thread per column
     int blocks = (d_csc.cols + BLOCK_SIZE - 1) / BLOCK_SIZE;
     cscKernel<<<blocks, BLOCK_SIZE>>>(d_csc.cols, d_csc.col_ptr, d_csc.row, d_csc.val, d_x, d_y);
     CUDA_CHECK(cudaGetLastError());

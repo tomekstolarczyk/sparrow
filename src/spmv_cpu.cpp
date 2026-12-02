@@ -3,7 +3,6 @@
 #include <cmath>
 #include <cstdio>
 
-// One row at a time
 void spmvCpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& y)
 {
     y.resize(csr.rows);
@@ -12,7 +11,7 @@ void spmvCpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<floa
     {
         float sum = 0.0f;
 
-        // nonzeros of row i are at positions row_ptr[i] .. row_ptr[i+1]-1
+        // niezera wiersza i leza na pozycjach od row_ptr[i] do row_ptr[i+1]-1
         for (int e = csr.row_ptr[i]; e < csr.row_ptr[i + 1]; e++)
         {
             sum += csr.val[e] * x[csr.col[e]];
@@ -22,7 +21,7 @@ void spmvCpu(const CsrMatrix& csr, const std::vector<float>& x, std::vector<floa
     }
 }
 
-// Same loop as spmvCpu, but sums the absolute values of the products
+// ta sama petla co w spmvCpu tylko sumuje wartosci bezwzgledne iloczynow
 void rowAbsSums(const CsrMatrix& csr, const std::vector<float>& x, std::vector<float>& absSum)
 {
     absSum.resize(csr.rows);
@@ -47,13 +46,13 @@ bool compareResults(const std::vector<float>& yGpu, const std::vector<float>& yC
         return false;
     }
 
-    float largestError = 0.0f; // the largest |yGpu - yCpu| / absSum seen so far
+    float largestError = 0.0f; // najwiekszy dotad |yGpu - yCpu| / absSum
     for (size_t i = 0; i < yCpu.size(); i++)
     {
         float difference = std::fabs(yGpu[i] - yCpu[i]);
         float allowed = tolerance * absSum[i];
 
-        // NaN has to be checked on its own as every comparison with NaN is false
+        // NaN sprawdzamy osobno bo kazde porownanie z NaN daje false
         if (std::isnan(yGpu[i]) || difference > allowed)
         {
             printf("  WRONG at row %zu: GPU = %g, CPU = %g (difference %g, allowed %g)\n",
