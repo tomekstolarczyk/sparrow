@@ -36,6 +36,23 @@ static const int SPMV_VARIANT_COUNT = 7; // our kernels + cuSPARSE
 static const char* const KERNEL_NAMES[SPMV_VARIANT_COUNT] = {"COO", "CSR scalar", "CSR vector", "CSC",
                                                              "cuSPARSE COO", "cuSPARSE CSR", "cuSPARSE CSC"};
 
+// The format every variant works on, so that the format argument can choose the variants
+static const Format SPMV_FORMATS[SPMV_VARIANT_COUNT] = {FORMAT_COO, FORMAT_CSR, FORMAT_CSR, FORMAT_CSC,
+                                                        FORMAT_COO, FORMAT_CSR, FORMAT_CSC};
+
+// true if the format argument chosen by the user includes this format
+static bool isChosen(Format format, Format chosen)
+{
+    if (chosen == FORMAT_ALL)
+    {
+        return true;
+    }
+    return format == chosen;
+}
+
+// results up to this size are printed whole, so that they can be checked by hand
+static const int SMALL_SIZE = 20;
+
 // The matrix in all three formats, x and y, all in GPU memory
 struct SpmvGpuData
 {
@@ -209,7 +226,7 @@ static void printResultLine(const char* name, double ms, double flops, double by
     printf(" %8.1fx\n", cpuMs / ms);
 }
 
-bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
+bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x, Format format)
 {
     int rows = coo.rows;
     int cols = coo.cols;
@@ -268,10 +285,13 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
     printf("  check against the CPU:\n");
     for (int k = 0; k < SPMV_VARIANT_COUNT; k++)
     {
-        printf("    %-12s", KERNEL_NAMES[k]);
-        fillWithNan(d.y, rows);
-        runSpmv(static_cast<SpmvKernel>(k), d);
-        allOk = checkGpuResult(d.y, yCpu, absSum) && allOk;
+        if (isChosen(SPMV_FORMATS[k], format))
+        {
+            printf("    %-12s", KERNEL_NAMES[k]);
+            fillWithNan(d.y, rows);
+            runSpmv(static_cast<SpmvKernel>(k), d);
+            allOk = checkGpuResult(d.y, yCpu, absSum) && allOk;
+        }
     }
 
     // device -> host: only y comes back
@@ -281,6 +301,17 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
     float downloadMs = stopGpuTimer(timer);
     printf("  device -> host: y %.3f ms\n", downloadMs);
 
+    // a small y is printed whole, e.g. the one of data/example_A.mtx, to check it by hand
+    if (rows <= SMALL_SIZE)
+    {
+        printf("  y =");
+        for (int i = 0; i < rows; i++)
+        {
+            printf(" %g", yGpu[i]);
+        }
+        printf("\n");
+    }
+
     // 5. measurement: GPU_REPEATS runs one after another, no waiting in between
     double peakGBs = peakBandwidthGBs();
     printf("  %-14s %10s %9s %9s %8s %9s\n", "", "time [ms]", "GFLOP/s", "GB/s", "% peak", "vs CPU");
@@ -288,16 +319,19 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x)
 
     for (int k = 0; k < SPMV_VARIANT_COUNT; k++)
     {
-        SpmvKernel kernel = static_cast<SpmvKernel>(k);
-
-        startGpuTimer(timer);
-        for (int r = 0; r < GPU_REPEATS; r++)
+        if (isChosen(SPMV_FORMATS[k], format))
         {
-            runSpmv(kernel, d);
-        }
-        double ms = stopGpuTimer(timer) / GPU_REPEATS;
+            SpmvKernel kernel = static_cast<SpmvKernel>(k);
 
-        printResultLine(KERNEL_NAMES[k], ms, 2.0 * nnz, minimalBytes(kernel, rows, cols, nnz), true, peakGBs, cpuMs);
+            startGpuTimer(timer);
+            for (int r = 0; r < GPU_REPEATS; r++)
+            {
+                runSpmv(kernel, d);
+            }
+            double ms = stopGpuTimer(timer) / GPU_REPEATS;
+
+            printResultLine(KERNEL_NAMES[k], ms, 2.0 * nnz, minimalBytes(kernel, rows, cols, nnz), true, peakGBs, cpuMs);
+        }
     }
 
     // a matrix that fits in the L2 cache is read from L2 after the first run, not from
@@ -326,6 +360,7 @@ enum SpmmKernel
     SPMM_CSC
 };
 // the names in KERNEL_NAMES are the same as for SpMV
+static const Format SPMM_FORMATS[KERNEL_COUNT] = {FORMAT_COO, FORMAT_CSR, FORMAT_CSR, FORMAT_CSC};
 
 // A and B in all three formats and C, all in GPU memory
 struct SpmmGpuData
@@ -400,7 +435,7 @@ static bool checkCusparseSpgemm(const CusparseSpgemm& s, const std::vector<float
     return compareResults(cDense, cCpu, absSum, TOLERANCE);
 }
 
-bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b)
+bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b, Format format)
 {
     if (a.cols != b.rows)
     {
@@ -468,16 +503,25 @@ bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b)
     printf("  check against the CPU:\n");
     for (int k = 0; k < KERNEL_COUNT; k++)
     {
-        printf("    %-12s", KERNEL_NAMES[k]);
-        runSpmm(static_cast<SpmmKernel>(k), d);
-        allOk = checkGpuResult(d.c, cCpu, absSum) && allOk;
+        if (isChosen(SPMM_FORMATS[k], format))
+        {
+            printf("    %-12s", KERNEL_NAMES[k]);
+            runSpmm(static_cast<SpmmKernel>(k), d);
+            allOk = checkGpuResult(d.c, cCpu, absSum) && allOk;
+        }
     }
 
-    // cuSPARSE SpGEMM on the same CSR arrays: the first run allocates its buffers and C
-    CusparseSpgemm spgemm = cusparseSpgemmSetup(d.aCsr, d.bCsr);
-    cusparseSpgemmRun(spgemm);
-    printf("    %-12s", "cuSPARSE*");
-    allOk = checkCusparseSpgemm(spgemm, cCpu, absSum) && allOk;
+    // cuSPARSE SpGEMM on the same CSR arrays (only with csr or all):
+    // the first run allocates its buffers and C
+    bool runCusparse = isChosen(FORMAT_CSR, format);
+    CusparseSpgemm spgemm;
+    if (runCusparse)
+    {
+        spgemm = cusparseSpgemmSetup(d.aCsr, d.bCsr);
+        cusparseSpgemmRun(spgemm);
+        printf("    %-12s", "cuSPARSE*");
+        allOk = checkCusparseSpgemm(spgemm, cCpu, absSum) && allOk;
+    }
 
     // device -> host: the whole C comes back
     std::vector<float> cGpu;
@@ -486,6 +530,20 @@ bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b)
     float downloadMs = stopGpuTimer(timer);
     printf("  device -> host: C %.3f ms\n", downloadMs);
 
+    // a small C is printed whole, e.g. data/example_A.mtx times data/example_B.mtx
+    if (a.rows <= SMALL_SIZE && b.cols <= SMALL_SIZE)
+    {
+        for (int i = 0; i < a.rows; i++)
+        {
+            printf("   ");
+            for (int j = 0; j < b.cols; j++)
+            {
+                printf(" %6g", cGpu[static_cast<size_t>(i) * b.cols + j]);
+            }
+            printf("\n");
+        }
+    }
+
     // 5. measurement: SPMM_GPU_REPEATS runs one after another, no waiting in between
     double peakGBs = peakBandwidthGBs();
     printf("  %-14s %10s %9s %9s %8s %9s\n", "", "time [ms]", "GFLOP/s", "GB/s", "% peak", "vs CPU");
@@ -493,31 +551,37 @@ bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b)
 
     for (int k = 0; k < KERNEL_COUNT; k++)
     {
-        SpmmKernel kernel = static_cast<SpmmKernel>(k);
-
-        startGpuTimer(timer);
-        for (int r = 0; r < SPMM_GPU_REPEATS; r++)
+        if (isChosen(SPMM_FORMATS[k], format))
         {
-            runSpmm(kernel, d);
-        }
-        double ms = stopGpuTimer(timer) / SPMM_GPU_REPEATS;
+            SpmmKernel kernel = static_cast<SpmmKernel>(k);
 
-        printResultLine(KERNEL_NAMES[k], ms, flops, spmmMinimalBytes(kernel, a, b), true, peakGBs, cpuMs);
+            startGpuTimer(timer);
+            for (int r = 0; r < SPMM_GPU_REPEATS; r++)
+            {
+                runSpmm(kernel, d);
+            }
+            double ms = stopGpuTimer(timer) / SPMM_GPU_REPEATS;
+
+            printResultLine(KERNEL_NAMES[k], ms, flops, spmmMinimalBytes(kernel, a, b), true, peakGBs, cpuMs);
+        }
     }
 
     // cuSPARSE: its least traffic is A and B in CSR plus C written as CSR (not dense)
-    startGpuTimer(timer);
-    for (int r = 0; r < SPMM_GPU_REPEATS; r++)
+    if (runCusparse)
     {
-        cusparseSpgemmRun(spgemm);
+        startGpuTimer(timer);
+        for (int r = 0; r < SPMM_GPU_REPEATS; r++)
+        {
+            cusparseSpgemmRun(spgemm);
+        }
+        double spgemmMs = stopGpuTimer(timer) / SPMM_GPU_REPEATS;
+        double spgemmBytes = csrBytes(a.rows, a.nnz()) + csrBytes(b.rows, b.nnz())
+                             + csrBytes(a.rows, static_cast<int>(spgemm.nnzC));
+        printResultLine("cuSPARSE*", spgemmMs, flops, spgemmBytes, true, peakGBs, cpuMs);
+        printf("  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = %lld (%.1f%% of C), our kernels give a dense C\n",
+               spgemm.nnzC, 100.0 * spgemm.nnzC / cSize);
+        cusparseSpgemmDestroy(spgemm);
     }
-    double spgemmMs = stopGpuTimer(timer) / SPMM_GPU_REPEATS;
-    double spgemmBytes = csrBytes(a.rows, a.nnz()) + csrBytes(b.rows, b.nnz())
-                         + csrBytes(a.rows, static_cast<int>(spgemm.nnzC));
-    printResultLine("cuSPARSE*", spgemmMs, flops, spgemmBytes, true, peakGBs, cpuMs);
-    printf("  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = %lld (%.1f%% of C), our kernels give a dense C\n",
-           spgemm.nnzC, 100.0 * spgemm.nnzC / cSize);
-    cusparseSpgemmDestroy(spgemm);
 
     if (spmmMinimalBytes(SPMM_CSR_SCALAR, a, b) < l2CacheBytes())
     {

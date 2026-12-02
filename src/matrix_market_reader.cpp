@@ -111,7 +111,7 @@ static bool parse(FILE* f, CooMatrix& coo)
         return false;
     }
 
-    // 2. skip comment lines and empty lines
+    // 2. skip comment lines and empty lines (an empty line from Windows is "\r\n")
     do
     {
         if (!fgets(line, sizeof(line), f))
@@ -119,7 +119,7 @@ static bool parse(FILE* f, CooMatrix& coo)
             fprintf(stderr, "Matrix Market: missing size line\n");
             return false;
         }
-    } while (line[0] == '%' || line[0] == '\n');
+    } while (line[0] == '%' || line[0] == '\n' || line[0] == '\r');
 
     long long fileNnz = 0; // 64-bit, so a too large value is detected instead of overflowing
     if (sscanf(line, "%d %d %lld", &coo.rows, &coo.cols, &fileNnz) != 3)

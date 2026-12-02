@@ -67,6 +67,6 @@ bool compareResults(const std::vector<float>& yGpu, const std::vector<float>& yC
         }
     }
 
-    printf("  OK, largest error = %.1e of sum |a*x|\n", largestError);
+    printf("  OK, largest error = %.1e of sum |products|\n", largestError);
     return true;
 }

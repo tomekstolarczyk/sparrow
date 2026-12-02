@@ -1,203 +1,370 @@
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 
 #include "benchmark.h"
 #include "matrix_generator.h"
 #include "matrix_market_reader.h"
 #include "sparse_formats.h"
-#include "spmm_cpu.h"
 
 // the project assumes 4-byte int indices and 4-byte float values (see docs)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
 
-// print a small COO matrix as a grid 
-static void printDense(const CooMatrix& coo)
-{
-    std::vector<float> dense(static_cast<size_t>(coo.rows) * coo.cols, 0.0f);
-    for (int e = 0; e < coo.nnz(); e++)
-    {
-        dense[static_cast<size_t>(coo.row[e]) * coo.cols + coo.col[e]] = coo.val[e];
-    }
+// Limits of the host memory, so that too big data gives a message instead of a crash:
+// 200M nonzeros take 2.4 GB in COO, and CSR and CSC come on top of it
+static const double MAX_NNZ = 200e6;
+// the dense C of SpMM is kept on the host 4 times (CPU result, tolerance scale,
+// copy from the GPU, cuSPARSE result), so 250M floats (1 GB) need 4 GB
+static const double MAX_C_ELEMENTS = 250e6;
 
-    // printing
-    for (int i = 0; i < coo.rows; i++)
-    {
-        for (int c = 0; c < coo.cols; c++)
-        {
-            float v = dense[static_cast<size_t>(i) * coo.cols + c];
-            if (v == 0.0f)
-            {
-                printf("  .  ");
-            }
-            else
-            {
-                printf(" %.2f", v);
-            }
-                
-        }
-        printf("\n");
-    }
-    printf("nnz = %d\n\n", coo.nnz());
+static void printUsage()
+{
+    printf("Usage:\n"
+           "  ./sparrow                                           all tests (examples, sparsity, band width)\n"
+           "  ./sparrow operation format matrix_type n m param p  one run on generated matrices\n"
+           "  ./sparrow operation format file A_file [B_file]     one run on matrices from files\n"
+           "\n"
+           "  operation    spmv (y = A x) or spmm (C = A B, A and B sparse, C dense)\n"
+           "  format       coo, csr, csc or all\n"
+           "  matrix_type  random: param = density, 0 < param <= 1\n"
+           "               banded: param = half-width k >= 0 (nonzeros where |i - j| <= k)\n"
+           "  n m          A is n x m\n"
+           "  p            spmm: B is m x p, of the same type and param as A; spmv: not used, give 0\n"
+           "  file         Matrix Market files (coordinate, indices from 1), B_file only for spmm;\n"
+           "               spmv uses x = (1, 2, 3, ...)\n"
+           "\n"
+           "Examples:\n"
+           "  ./sparrow spmv all banded 200000 200000 2 0\n"
+           "  ./sparrow spmm csr random 100000 1000 0.01 1000\n"
+           "  ./sparrow spmm all file data/example_A.mtx data/example_B.mtx\n");
 }
 
-// SpMM on the CPU 
-static bool testSpmmCpu()
+// random with density param, or banded with half-width param
+static CooMatrix generateMatrix(bool banded, int rows, int cols, double param, unsigned seed)
 {
-    CooMatrix a;
-    a.rows = 3;
-    a.cols = 3;
-    a.row = {0, 0, 1, 2};
-    a.col = {0, 2, 1, 0};
-    a.val = {1, 2, 3, 4};
-
-    CooMatrix b;
-    b.rows = 3;
-    b.cols = 4;
-    b.row = {0, 0, 1, 1, 2};
-    b.col = {0, 3, 1, 2, 2};
-    b.val = {5, 6, 7, 8, 9};
-
-    std::vector<float> c;
-    spmmCpu(cooToCsr(a), cooToCsr(b), c);
-
-    std::vector<float> expected = {5, 0, 18, 6,
-                                   0, 21, 24, 0,
-                                   20, 0, 0, 24};
-
-    printf("SpMM CPU, 3x3 times 3x4:\n");
-    for (int i = 0; i < a.rows; i++)
+    if (banded)
     {
-        for (int j = 0; j < b.cols; j++)
+        return generateBanded(rows, cols, static_cast<int>(param), seed);
+    }
+    return generateRandom(rows, cols, static_cast<float>(param), seed);
+}
+
+// Number of nonzeros a generated matrix will have, known before generating it
+static double expectedNnz(bool banded, int rows, int cols, double param)
+{
+    if (banded)
+    {
+        // 2k + 1 per row, but never more than the whole row
+        double perRow = 2.0 * param + 1.0;
+        if (perRow > cols)
         {
-            printf(" %4.0f", c[static_cast<size_t>(i) * b.cols + j]);
+            perRow = cols;
         }
-        printf("\n");
+        return perRow * rows;
+    }
+    return static_cast<double>(rows) * cols * param;
+}
+
+// "  A: random 1000 x 1000, density 0.01: nnz = 10023 (10.0 per row)"
+static void printMatrix(const char* name, bool banded, double param, const CooMatrix& a)
+{
+    if (banded)
+    {
+        printf("  %s: banded %d x %d, half-width %d", name, a.rows, a.cols, static_cast<int>(param));
+    }
+    else
+    {
+        printf("  %s: random %d x %d, density %g", name, a.rows, a.cols, param);
+    }
+    printf(": nnz = %d (%.1f per row)\n", a.nnz(), static_cast<double>(a.nnz()) / a.rows);
+}
+
+// SpMV with a generated A and a random x
+static bool runSpmv(bool banded, int n, int m, double param, Format format, unsigned seed)
+{
+    printf("\nSpMV y = A x\n");
+    double start = cpuTimeMs();
+    CooMatrix a = generateMatrix(banded, n, m, param, seed);
+    std::vector<float> x = generateVector(m, seed + 1);
+    double generateMs = cpuTimeMs() - start;
+
+    printMatrix("A", banded, param, a);
+    printf("  generated A and x in %.1f ms\n", generateMs);
+    return benchmarkSpmv(a, x, format);
+}
+
+// SpMM with generated A (n x m) and B (m x p) of the same type
+static bool runSpmm(bool banded, int n, int m, int p, double paramA, double paramB, Format format,
+                    unsigned seed)
+{
+    printf("\nSpMM C = A B\n");
+    double start = cpuTimeMs();
+    CooMatrix a = generateMatrix(banded, n, m, paramA, seed);
+    CooMatrix b = generateMatrix(banded, m, p, paramB, seed + 1);
+    double generateMs = cpuTimeMs() - start;
+
+    printMatrix("A", banded, paramA, a);
+    printMatrix("B", banded, paramB, b);
+    printf("  generated A and B in %.1f ms\n", generateMs);
+    return benchmarkSpmm(a, b, format);
+}
+
+// SpMV (fileB == nullptr) or SpMM with matrices read from Matrix Market files
+static bool runFiles(Format format, const char* fileA, const char* fileB)
+{
+    if (fileB == nullptr)
+    {
+        printf("\nSpMV y = A x\n");
+    }
+    else
+    {
+        printf("\nSpMM C = A B\n");
     }
 
-    // small integers are exact in float, so == is fine here
-    if (c != expected)
+    CooMatrix a;
+    double start = cpuTimeMs();
+    if (!readMatrixMarket(fileA, a))
     {
-        printf("  WRONG: different from the result computed by hand\n\n");
         return false;
     }
-    printf("  OK\n\n");
-    return true;
-}
+    printf("  A: %s, %d x %d: nnz = %d, read in %.1f ms\n",
+           fileA, a.rows, a.cols, a.nnz(), cpuTimeMs() - start);
 
-// SpMM with random A (n x m) and B (m x p): generates them (measuring the time), then
-// checks and measures all SpMM kernels
-static bool benchmarkSpmmRandom(int n, int m, int p, float densityA, float densityB, unsigned seed)
-{
-    double start = cpuTimeMs();
-    CooMatrix a = generateRandom(n, m, densityA, seed);
-    CooMatrix b = generateRandom(m, p, densityB, seed + 1);
-    double generateMs = cpuTimeMs() - start;
-
-    printf("SpMM random: A %d x %d (%.1f per row, nnz = %d), B %d x %d (%.1f per row, nnz = %d), "
-           "generated in %.1f ms\n",
-           n, m, static_cast<double>(a.nnz()) / n, a.nnz(),
-           m, p, static_cast<double>(b.nnz()) / m, b.nnz(), generateMs);
-    return benchmarkSpmm(a, b);
-}
-
-// SpMM with banded A (n x n) and B (n x p), both with the same half-width
-static bool benchmarkSpmmBanded(int n, int p, int halfWidth, unsigned seed)
-{
-    double start = cpuTimeMs();
-    CooMatrix a = generateBanded(n, n, halfWidth, seed);
-    CooMatrix b = generateBanded(n, p, halfWidth, seed + 1);
-    double generateMs = cpuTimeMs() - start;
-
-    printf("SpMM banded: A %d x %d, B %d x %d, half-width %d (nnz A = %d, B = %d), generated in %.1f ms\n",
-           n, n, n, p, halfWidth, a.nnz(), b.nnz(), generateMs);
-    return benchmarkSpmm(a, b);
-}
-
-// Random matrix: generates it (measuring the time), then checks and measures all kernels
-static bool benchmarkRandom(int rows, int cols, float density, unsigned seed)
-{
-    double start = cpuTimeMs();
-    CooMatrix coo = generateRandom(rows, cols, density, seed);
-    double generateMs = cpuTimeMs() - start;
-
-    printf("random %d x %d, density %g: nnz = %d, %.1f per row, generated in %.1f ms\n",
-           rows, cols, density, coo.nnz(), static_cast<double>(coo.nnz()) / rows, generateMs);
-    return benchmarkSpmv(coo, generateVector(cols, seed + 1));
-}
-
-// Banded matrix: generates it (measuring the time), then checks and measures all kernels
-static bool benchmarkBanded(int rows, int cols, int halfWidth, unsigned seed)
-{
-    double start = cpuTimeMs();
-    CooMatrix coo = generateBanded(rows, cols, halfWidth, seed);
-    double generateMs = cpuTimeMs() - start;
-
-    printf("banded %d x %d, half-width %d: nnz = %d, generated in %.1f ms\n",
-           rows, cols, halfWidth, coo.nnz(), generateMs);
-    return benchmarkSpmv(coo, generateVector(cols, seed + 1));
-}
-
-// checks and measurements of all SpMV kernels
-int main(int argc, char** argv)
-{
-    // with a file name: only that file, with a random x
-    if (argc > 1)
+    if (fileB == nullptr)
     {
-        CooMatrix coo;
-        double start = cpuTimeMs();
-        if (!readMatrixMarket(argv[1], coo))
+        // x = (1, 2, 3, ...) is known, so a small result can be checked by hand
+        std::vector<float> x(a.cols);
+        for (int j = 0; j < a.cols; j++)
         {
-            return EXIT_FAILURE;
+            x[j] = static_cast<float>(j + 1);
         }
-        printf("%s: %d x %d, nnz = %d, read in %.1f ms\n",
-               argv[1], coo.rows, coo.cols, coo.nnz(), cpuTimeMs() - start);
-        if (!benchmarkSpmv(coo, generateVector(coo.cols, 7)))
-        {
-            return EXIT_FAILURE;
-        }
-        return EXIT_SUCCESS;
+        printf("  x = (1, 2, ..., %d)\n", a.cols);
+        return benchmarkSpmv(a, x, format);
     }
+
+    CooMatrix b;
+    start = cpuTimeMs();
+    if (!readMatrixMarket(fileB, b))
+    {
+        return false;
+    }
+    printf("  B: %s, %d x %d: nnz = %d, read in %.1f ms\n",
+           fileB, b.rows, b.cols, b.nnz(), cpuTimeMs() - start);
+
+    if (b.rows != a.cols)
+    {
+        printf("  Error: A has %d columns, so B must have %d rows\n", a.cols, a.cols);
+        return false;
+    }
+    if (static_cast<double>(a.rows) * b.cols > MAX_C_ELEMENTS)
+    {
+        printf("  Error: the dense C would have more than %.0f elements\n", MAX_C_ELEMENTS);
+        return false;
+    }
+    return benchmarkSpmm(a, b, format);
+}
+
+// All tests, every kernel and cuSPARSE, every result checked against the CPU
+static bool runAll()
+{
+    // first how to run it on your own data, then all the tests
+    printUsage();
+    printf("\nNo arguments given, so all the tests run:\n");
 
     bool allOk = true;
 
-    // 0. SpMM on the CPU, example computed by hand
-    allOk = testSpmmCpu() && allOk;
+    // 1. small examples with results computed by hand (see the comments in the files):
+    //    y = (-11, 6, 9.5, 0, 18) and the 5 x 3 matrix C
+    allOk = runFiles(FORMAT_ALL, "data/example_A.mtx", nullptr) && allOk;
+    allOk = runFiles(FORMAT_ALL, "data/example_A.mtx", "data/example_B.mtx") && allOk;
 
-    // 1. small example with a known result: x = (1, 2, 3, 4) gives y = (-11, 6, 9.5, 0, 18)
-    CooMatrix example;
-    if (!readMatrixMarket("data/example.mtx", example))
-    {
-        return EXIT_FAILURE;
-    }
-    printDense(example);
-    std::vector<float> x = {1.0f, 2.0f, 3.0f, 4.0f};
-    printf("data/example.mtx\n");
-    allOk = benchmarkSpmv(example, x) && allOk;
+    // 2. SpMV, different sparsity: random 500000 x 500000, 3 to 65 nonzeros per row
+    //    (the same row lengths as the banded matrices below, so the two can be compared)
+    allOk = runSpmv(false, 500000, 500000, 3.0 / 500000, FORMAT_ALL, 1) && allOk;
+    allOk = runSpmv(false, 500000, 500000, 9.0 / 500000, FORMAT_ALL, 3) && allOk;
+    allOk = runSpmv(false, 500000, 500000, 17.0 / 500000, FORMAT_ALL, 5) && allOk;
+    allOk = runSpmv(false, 500000, 500000, 33.0 / 500000, FORMAT_ALL, 7) && allOk;
+    allOk = runSpmv(false, 500000, 500000, 65.0 / 500000, FORMAT_ALL, 9) && allOk;
 
-    // 2. random: short rows (10 per row, fits in L2) and long rows (300 per row, 30M nonzeros)
-    allOk = benchmarkRandom(100000, 100000, 0.0001f, 1) && allOk;
-    allOk = benchmarkRandom(100000, 100000, 0.003f, 3) && allOk;
+    // 3. SpMV, different band width: banded 500000 x 500000, half-width 1 to 32 (3 to 65 per row)
+    allOk = runSpmv(true, 500000, 500000, 1, FORMAT_ALL, 11) && allOk;
+    allOk = runSpmv(true, 500000, 500000, 4, FORMAT_ALL, 13) && allOk;
+    allOk = runSpmv(true, 500000, 500000, 8, FORMAT_ALL, 15) && allOk;
+    allOk = runSpmv(true, 500000, 500000, 16, FORMAT_ALL, 17) && allOk;
+    allOk = runSpmv(true, 500000, 500000, 32, FORMAT_ALL, 19) && allOk;
 
-    // 3. banded: narrow band (3 per row) and wide band (65 per row, 32M nonzeros)
-    allOk = benchmarkBanded(1000000, 1000000, 1, 5) && allOk;
-    allOk = benchmarkBanded(500000, 500000, 32, 7) && allOk;
+    // 4. SpMM, different sparsity of B: A 100000 x 1000 with 1M nonzeros (10 per row),
+    //    B 1000 x 1000 with 1, 10 and 100 nonzeros per row
+    allOk = runSpmm(false, 100000, 1000, 1000, 0.01, 0.001, FORMAT_ALL, 21) && allOk;
+    allOk = runSpmm(false, 100000, 1000, 1000, 0.01, 0.01, FORMAT_ALL, 23) && allOk;
+    allOk = runSpmm(false, 100000, 1000, 1000, 0.01, 0.1, FORMAT_ALL, 25) && allOk;
 
-    // 4. SpMM, small checks first: short rows of B (10), long rows (300, > 32),
-    //    very sparse B (1 per row: many empty rows and columns)
-    allOk = benchmarkSpmmRandom(10000, 1000, 1000, 0.01f, 0.01f, 11) && allOk;
-    allOk = benchmarkSpmmRandom(10000, 1000, 3000, 0.01f, 0.1f, 13) && allOk;
-    allOk = benchmarkSpmmRandom(10000, 1000, 1000, 0.01f, 0.001f, 15) && allOk;
+    // 5. SpMM, different band width: A and B banded 10000 x 10000, half-width 1, 8 and 32
+    allOk = runSpmm(true, 10000, 10000, 10000, 1, 1, FORMAT_ALL, 27) && allOk;
+    allOk = runSpmm(true, 10000, 10000, 10000, 8, 8, FORMAT_ALL, 29) && allOk;
+    allOk = runSpmm(true, 10000, 10000, 10000, 32, 32, FORMAT_ALL, 31) && allOk;
 
-    // 5. SpMM at the size from the task: A with 1M nonzeros, B 1000 x 1000
-    allOk = benchmarkSpmmRandom(100000, 1000, 1000, 0.01f, 0.01f, 17) && allOk;
-    allOk = benchmarkSpmmRandom(100000, 1000, 1000, 0.01f, 0.1f, 19) && allOk;
-    allOk = benchmarkSpmmBanded(10000, 10000, 8, 21) && allOk;
+    return allOk;
+}
 
+// Wrong command line: what is wrong, then the correct syntax
+static int wrongCall(const char* message)
+{
+    printf("Error: %s\n\n", message);
+    printUsage();
+    return EXIT_FAILURE;
+}
+
+// The last line of every run
+static int finish(bool allOk)
+{
     if (allOk)
     {
-        printf("all tests passed\n");
+        printf("\nall checks passed\n");
         return EXIT_SUCCESS;
     }
-    printf("SOME TESTS FAILED\n");
+    printf("\nFAILED, see the messages above\n");
     return EXIT_FAILURE;
+}
+
+int main(int argc, char** argv)
+{
+    // every line is printed at once, also when the output goes to a file
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+
+    // no arguments: all the tests
+    if (argc == 1)
+    {
+        return finish(runAll());
+    }
+    if (argc < 4)
+    {
+        return wrongCall("too few arguments");
+    }
+
+    bool spmm = false;
+    if (strcmp(argv[1], "spmv") == 0)
+    {
+        spmm = false;
+    }
+    else if (strcmp(argv[1], "spmm") == 0)
+    {
+        spmm = true;
+    }
+    else
+    {
+        return wrongCall("operation must be spmv or spmm");
+    }
+
+    Format format = FORMAT_ALL;
+    if (strcmp(argv[2], "coo") == 0)
+    {
+        format = FORMAT_COO;
+    }
+    else if (strcmp(argv[2], "csr") == 0)
+    {
+        format = FORMAT_CSR;
+    }
+    else if (strcmp(argv[2], "csc") == 0)
+    {
+        format = FORMAT_CSC;
+    }
+    else if (strcmp(argv[2], "all") != 0)
+    {
+        return wrongCall("format must be coo, csr, csc or all");
+    }
+
+    // matrices from files
+    if (strcmp(argv[3], "file") == 0)
+    {
+        if (spmm)
+        {
+            if (argc != 6)
+            {
+                return wrongCall("spmm with files needs A_file and B_file");
+            }
+            return finish(runFiles(format, argv[4], argv[5]));
+        }
+        if (argc != 5)
+        {
+            return wrongCall("spmv with a file needs only A_file");
+        }
+        return finish(runFiles(format, argv[4], nullptr));
+    }
+
+    // generated matrices
+    bool banded = false;
+    if (strcmp(argv[3], "random") == 0)
+    {
+        banded = false;
+    }
+    else if (strcmp(argv[3], "banded") == 0)
+    {
+        banded = true;
+    }
+    else
+    {
+        return wrongCall("matrix_type must be random, banded or file");
+    }
+    if (argc != 8)
+    {
+        return wrongCall("random and banded need n m param p");
+    }
+
+    // atoi and atof give 0 for text that is not a number, which the checks below reject
+    int n = atoi(argv[4]);
+    int m = atoi(argv[5]);
+    double param = atof(argv[6]);
+    int p = atoi(argv[7]);
+
+    if (n < 1)
+    {
+        return wrongCall("n must be at least 1");
+    }
+    if (m < 1)
+    {
+        return wrongCall("m must be at least 1");
+    }
+    if (spmm && p < 1)
+    {
+        return wrongCall("p must be at least 1 for spmm");
+    }
+    if (banded)
+    {
+        if (param < 0)
+        {
+            return wrongCall("the half-width must be at least 0");
+        }
+    }
+    else
+    {
+        if (param <= 0)
+        {
+            return wrongCall("the density must be greater than 0");
+        }
+        if (param > 1)
+        {
+            return wrongCall("the density must be at most 1");
+        }
+    }
+
+    if (expectedNnz(banded, n, m, param) > MAX_NNZ)
+    {
+        return wrongCall("A would have more than 200M nonzeros (too much host memory)");
+    }
+    if (!spmm)
+    {
+        return finish(runSpmv(banded, n, m, param, format, 1));
+    }
+
+    if (expectedNnz(banded, m, p, param) > MAX_NNZ)
+    {
+        return wrongCall("B would have more than 200M nonzeros (too much host memory)");
+    }
+    if (static_cast<double>(n) * p > MAX_C_ELEMENTS)
+    {
+        return wrongCall("the dense C would have more than 250M elements (too much host memory)");
+    }
+    return finish(runSpmm(banded, n, m, p, param, param, format, 1));
 }
