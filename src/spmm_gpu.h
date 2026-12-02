@@ -2,25 +2,24 @@
 
 #include "gpu_transfer.h"
 
-// C = A B on the GPU, A and B sparse in the same format, C dense and row-major
-// (C[i][j] at c[i * B.cols + j]).
+// C = A B na GPU, A i B rzadkie w tym samym formacie, C geste i zapisane wierszami
+// (C[i][j] lezy w c[i * B.cols + j])
 
-// A, B and C are already in GPU memory (C allocated for A.rows * B.cols floats).
+// A, B i C sa juz w pamieci GPU (C zaalokowane na A.rows * B.cols floatow)
 
-// Like in spmv_gpu.h, these functions only zero C and start the kernel,
-// the caller synchronizes.
+// jak w spmv_gpu.h te funkcje tylko zeruja C i uruchamiaja kernel, czeka ten kto je wola
 
-// The same four variants as in SpMV, but every unit of work now carries a whole sparse row
-// (or column) of the other matrix, so the "one thread" variants became "one warp".
+// te same cztery warianty co w SpMV, ale jednostka pracy niesie teraz caly rzadki wiersz
+// (albo kolumne) drugiej macierzy, wiec tam gdzie w SpMV byl watek tu jest warp
 
-// COO: one warp per nonzero a_ik of A
+// COO: warp na niezero a_ik macierzy A
 void spmmCoo(const DeviceCoo& d_a, const DeviceCoo& d_b, float* d_c);
 
-// CSR scalar: one thread per row i of A (the CPU loops in a kernel)
+// CSR scalar: watek na wiersz i macierzy A (petle z CPU w kernelu)
 void spmmCsrScalar(const DeviceCsr& d_a, const DeviceCsr& d_b, float* d_c);
 
-// CSR vector: one warp per row i of A, the 32 threads share the rows of B
+// CSR vector: warp na wiersz i macierzy A, 32 watki dziela sie wierszami B
 void spmmCsrVector(const DeviceCsr& d_a, const DeviceCsr& d_b, float* d_c);
 
-// CSC: one warp per nonzero b_kj of B
+// CSC: warp na niezero b_kj macierzy B
 void spmmCsc(const DeviceCsc& d_a, const DeviceCsc& d_b, float* d_c);

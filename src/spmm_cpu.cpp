@@ -4,23 +4,24 @@
 #include <cstddef>
 
 
-// For every nonzero a_ik we take the whole row k of B 
+// wiersz i C = suma wierszy B wazonych niezerami wiersza i A:
+// dla kazdego niezera a_ik bierzemy caly wiersz k macierzy B i dodajemy go razy a_ik do wiersza i C
 void spmmCpu(const CsrMatrix& a, const CsrMatrix& b, std::vector<float>& c)
 {
     int p = b.cols;
 
-    // C starts from zero, because the loops below only add to it
+    // C zaczyna od zera bo petle nizej tylko do niego dodaja
     c.assign(static_cast<size_t>(a.rows) * p, 0.0f);
 
     for (int i = 0; i < a.rows; i++)
     {
-        // nonzeros a_ik of row i of A
+        // niezera a_ik wiersza i macierzy A
         for (int e = a.row_ptr[i]; e < a.row_ptr[i + 1]; e++)
         {
             int k = a.col[e];
             float aik = a.val[e];
 
-            // nonzeros b_kj of row k of B
+            // niezera b_kj wiersza k macierzy B
             for (int f = b.row_ptr[k]; f < b.row_ptr[k + 1]; f++)
             {
                 int j = b.col[f];
@@ -30,7 +31,7 @@ void spmmCpu(const CsrMatrix& a, const CsrMatrix& b, std::vector<float>& c)
     }
 }
 
-// Same loops as spmmCpu, but sums the absolute values of the products
+// te same petle co spmmCpu tylko sumuje wartosci bezwzgledne iloczynow
 void spmmAbsSums(const CsrMatrix& a, const CsrMatrix& b, std::vector<float>& absSum)
 {
     int p = b.cols;
@@ -52,7 +53,7 @@ void spmmAbsSums(const CsrMatrix& a, const CsrMatrix& b, std::vector<float>& abs
 
 long long spmmProducts(const CsrMatrix& a, const CsrMatrix& b)
 {
-    long long products = 0; // can be larger than the int range
+    long long products = 0; // moze wyjsc poza zakres int
     for (int e = 0; e < a.nnz(); e++)
     {
         int k = a.col[e];

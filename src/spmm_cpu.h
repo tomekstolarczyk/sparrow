@@ -4,13 +4,12 @@
 
 #include "sparse_formats.h"
 
-// Reference C = A B on the CPU, both A and B sparse (CSR), C dense and row-major
+// wzorcowe C = A B na CPU, A i B rzadkie (CSR), C geste i zapisane wierszami
 void spmmCpu(const CsrMatrix& a, const CsrMatrix& b, std::vector<float>& c);
 
-// absSum[i * B.cols + j] = sum of |a_ik * b_kj| over k, the scale for the tolerance in compareResults
-// (like rowAbsSums for SpMV). Computed once, outside the timed runs.
+// absSum[i * B.cols + j] = suma |a_ik * b_kj| po k, skala tolerancji w compareResults
+// (jak rowAbsSums w SpMV), liczona raz poza pomiarem
 void spmmAbsSums(const CsrMatrix& a, const CsrMatrix& b, std::vector<float>& absSum);
 
-// Number of products a_ik * b_kj, i.e. the work of C = A B (one multiply and one add each).
-// For every nonzero a_ik it is the length of row k of B, so it is not a simple function of nnz.
+// liczba iloczynow a_ik * b_kj czyli praca C = A B (kazdy to mnozenie i dodawanie)
 long long spmmProducts(const CsrMatrix& a, const CsrMatrix& b);

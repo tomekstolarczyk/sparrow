@@ -315,7 +315,28 @@ kernele i cuSPARSE → porównaj i zmierz.
 
 ---
 
-## 9. Źródła
+## 9. Podsumowanie
+
+Poprawność: każdy wariant jest porównywany z CPU przy każdym uruchomieniu. Pełny test (`./sparrow`) to 112
+sprawdzeń na kilkunastu macierzach, w tym przypadki brzegowe (pusty wiersz, macierze niekwadratowe), i wszystkie
+przechodzą na RTX 5070 i na T4. `compute-sanitizer` nie pokazuje błędów pamięci ani wycieków.
+
+Wydajność: nasze kernele to wersje podstawowe, a nie optymalne. SpMV jest zrobione według pracy Bella i Garlanda,
+a SpMM to ta sama logika przeniesiona na rzadką macierz B. Najlepsze warianty wykorzystują 60-85% przepustowości
+pamięci, cuSPARSE ok. 90%. Słabe strony są znane: COO robi `atomicAdd` na każde niezero, CSR vector marnuje
+wątki przy krótkich wierszach, a macierze nieregularne, z kilkoma bardzo długimi wierszami, wyraźnie lepiej
+obsługuje cuSPARSE. Próbę dorównania cuSPARSE zostawiamy na później :)
+
+Czemu cuSPARSE nie jest od nas dużo szybszy: SpMV jest ograniczone przepustowością pamięci, więc wszyscy
+dochodzimy do tej samej ściany i różnica może wynieść najwyżej kilkadziesiąt procent. Nasze macierze są regularne
+(podobne długości wierszy), czyli to łatwy przypadek, w którym proste kernele działają dobrze. Przy bardzo
+krótkich wierszach ogólny algorytm biblioteki ma nawet większy narzut niż nasz CSR scalar. W SpMM wygrywamy tylko
+wtedy, gdy C jest gęste, bo cuSPARSE liczy trudniejsze zadanie (rzadki wynik); gdy C jest prawie puste, cuSPARSE
+jest kilka razy szybszy.
+
+---
+
+## 10. Źródła
 
 - K. Kaczmarski, *Procesory graficzne w zastosowaniach obliczeniowych*, slajdy do wykładu, MiNI PW,
   semestr zimowy 2026/2027.
