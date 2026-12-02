@@ -2,7 +2,7 @@
 
 #include <cstddef>
 
-#include "cuda_check.h"
+#include "gpu_resources.h"
 
 // y = alpha * A x + beta * y; we want y = A x
 static const float ALPHA = 1.0f;

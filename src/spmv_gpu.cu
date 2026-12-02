@@ -1,6 +1,6 @@
 #include "spmv_gpu.h"
 
-#include "cuda_check.h"
+#include "gpu_resources.h"
 
 
 static const int BLOCK_SIZE = 256;

@@ -1,6 +1,6 @@
 #include "gpu_transfer.h"
 
-#include "cuda_check.h"
+#include "gpu_resources.h"
 
 int* copyToDevice(const std::vector<int>& host)
 {

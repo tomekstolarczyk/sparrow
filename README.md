@@ -311,7 +311,7 @@ kernele i cuSPARSE → porównaj i zmierz.
 | CPU: wynik referencyjny | `spmv_cpu`, `spmm_cpu` |
 | GPU: kopiowanie i nasze kernele | `gpu_transfer`, `spmv_gpu`, `spmm_gpu` |
 | biblioteka do porównania | `spmv_cusparse`, `spmm_cusparse` |
-| obsługa: błędy i pamięć, pomiary, linia poleceń | `cuda_check`, `benchmark`, `main` |
+| obsługa: zasoby GPU i błędy, pomiary, linia poleceń | `gpu_resources`, `benchmark`, `main` |
 
 ---
 

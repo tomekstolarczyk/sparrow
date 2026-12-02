@@ -1,4 +1,4 @@
-#include "cuda_check.h"
+#include "gpu_resources.h"
 
 #include <cstdio>
 #include <cstdlib>

@@ -2,7 +2,7 @@
 
 #include <cstddef>
 
-#include "cuda_check.h"
+#include "gpu_resources.h"
 
 // 8 full warps of 32 threads per block
 static const int BLOCK_SIZE = 256;

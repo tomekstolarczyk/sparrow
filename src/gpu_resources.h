@@ -5,8 +5,9 @@
 #include <cuda_runtime.h>
 #include <cusparse.h>
 
-// obsluga bledow CUDA: po kazdej operacji na GPU sprawdzamy status,
-// a przy bledzie wypisujemy komunikat i zwalniamy pamiec GPU
+// obsluga zasobow GPU: 
+// po kazdej operacji na GPU sprawdzamy status, a przy bledzie wypisujemy komunikat,
+// zwalniamy wszystkie zasoby i konczymy program
 
 // kazdy cudaMalloc w programie idzie przez deviceAlloc, ktory zapamietuje wskaznik
 void* deviceAlloc(size_t bytes);

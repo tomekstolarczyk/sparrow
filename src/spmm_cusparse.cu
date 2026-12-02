@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "cuda_check.h"
+#include "gpu_resources.h"
 
 // C = alpha * A B + beta * C; we want C = A B
 static const float ALPHA = 1.0f;
