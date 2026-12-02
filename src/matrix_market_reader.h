@@ -2,9 +2,9 @@
 
 #include "sparse_formats.h"
 
-// Reads a sparse matrix from a text file in Matrix Market coordinate format:
+// czyta macierz rzadka z pliku tekstowego w formacie Matrix Market coordinate:
 //   %%MatrixMarket matrix coordinate real general
-//   % comment lines
+//   % komentarze
 //   rows cols nnz
-//   i j value        (one line per nonzero, indices start from 1)
+//   i j value        (jedna linia na niezero, indeksy od 1, posortowane po wierszach a w wierszu po kolumnach)
 bool readMatrixMarket(const char* path, CooMatrix& coo);

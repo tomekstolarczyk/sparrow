@@ -2,9 +2,9 @@
 
 #include <vector>
 
-// Host-side sparse matrix formats. All of them are Structures of Arrays (SoA)
+// formaty macierzy rzadkich po stronie CPU, wszystkie jako SoA
 
-// Coordinate list: one (row, col, val) triple per nonzero, sorted by row.
+// COO: jedna trojka (row, col, val) na kazde niezero, posortowane po wierszach
 struct CooMatrix {
     int rows = 0;
     int cols = 0;
@@ -15,8 +15,8 @@ struct CooMatrix {
     int nnz() const {return static_cast<int>(val.size());}
 };
 
-// Compressed Sparse Row: like COO, but the row array is replaced by row_ptr.
-// Nonzeros of row i are at positions row_ptr[i] .. row_ptr[i+1]-1
+// CSR: jak COO tylko tablice row zastepuje row_ptr
+// niezera wiersza i leza na pozycjach od row_ptr[i] do row_ptr[i+1]-1
 struct CsrMatrix {
     int rows = 0;
     int cols = 0;
@@ -27,8 +27,8 @@ struct CsrMatrix {
     int nnz() const {return static_cast<int>(val.size());}
 };
 
-// Compressed Sparse Column: CSR of the transposed matrix, stored column by column.
-// Nonzeros of column c are at positions col_ptr[c] .. col_ptr[c+1]-1
+// CSC: to samo co CSR tylko kolumnami
+// niezera kolumny c leza na pozycjach od col_ptr[c] do col_ptr[c+1]-1
 struct CscMatrix {
     int rows = 0;
     int cols = 0;
@@ -39,6 +39,6 @@ struct CscMatrix {
     int nnz() const {return static_cast<int>(val.size());}
 };
 
-// Format conversions (the input COO must be sorted by row)
+// konwersje formatow
 CsrMatrix cooToCsr(const CooMatrix& coo);
 CscMatrix cooToCsc(const CooMatrix& coo);

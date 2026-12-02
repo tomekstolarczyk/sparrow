@@ -4,13 +4,13 @@
 
 #include "sparse_formats.h"
 
-// Random test data. Values are drawn from [-1, 1). 
+// losowe dane do testow, wartosci losowane z przedzialu [-1, 1)
 
-// Every element is nonzero with probability density
+// kazdy element jest niezerem z prawdopodobienstwem density
 CooMatrix generateRandom(int rows, int cols, float density, unsigned seed);
 
-// Full band: element (i, c) is nonzero when |i - c| <= halfWidth
+// pelne pasmo: element (i, c) jest niezerem gdy |i - c| <= halfWidth
 CooMatrix generateBanded(int rows, int cols, int halfWidth, unsigned seed);
 
-// Dense vector of a given size
+// gesty wektor o podanym rozmiarze
 std::vector<float> generateVector(int size, unsigned seed);

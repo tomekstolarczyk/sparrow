@@ -1,6 +1,6 @@
 #include "sparse_formats.h"
 
-// Turns per-row (or per-column) counts into start positions
+// zamienia liczbe niezer w kazdym wierszu (albo kolumnie) na pozycje gdzie ten wiersz sie zaczyna
 static std::vector<int> countsToPointers(const std::vector<int>& count)
 {
     int n = static_cast<int>(count.size());
@@ -15,8 +15,7 @@ static std::vector<int> countsToPointers(const std::vector<int>& count)
     return ptr;
 }
 
-// COO -> CSR. Since COO is sorted by row, col and val are already in CSR order
-// and can be copied as they are. 
+// COO -> CSR. COO jest posortowane po wierszach wiec col i val sa juz w kolejnosci CSR
 CsrMatrix cooToCsr(const CooMatrix& coo)
 {
     CsrMatrix csr;
@@ -25,45 +24,45 @@ CsrMatrix cooToCsr(const CooMatrix& coo)
     csr.col = coo.col;
     csr.val = coo.val;
 
-    // 1. count nonzeros in every row
+    // 1. liczymy niezera w kazdym wierszu
     std::vector<int> count(coo.rows, 0);
     for (int e = 0; e < coo.nnz(); e++)
     {
         count[coo.row[e]]++;
     }
 
-    // 2. row i+1 starts where row i starts plus the length of row i
+    // 2. wiersz i+1 zaczyna sie tam gdzie wiersz i plus dlugosc wiersza i
     csr.row_ptr = countsToPointers(count);
 
     return csr;
 }
 
-// COO -> CSC. COO is sorted by row, not by column, so elements have to be moved
+// COO -> CSC. COO jest posortowane po wierszach a nie po kolumnach wiec elementy trzeba poprzestawiac
 CscMatrix cooToCsc(const CooMatrix& coo)
 {
     CscMatrix csc;
     csc.rows = coo.rows;
     csc.cols = coo.cols;
 
-    // 1. count nonzeros in every column
+    // 1. liczymy niezera w kazdej kolumnie
     std::vector<int> count(coo.cols, 0);
     for (int e = 0; e < coo.nnz(); e++)
     {
         count[coo.col[e]]++;
     }
 
-    // 2. column c+1 starts where column c starts plus the length of column c
+    // 2. kolumna c+1 zaczyna sie tam gdzie kolumna c plus dlugosc kolumny c
     csc.col_ptr = countsToPointers(count);
 
-    // 3. put every element into its column.
+    // 3. wkladamy kazdy element do jego kolumny
     csc.row.resize(coo.nnz());
     csc.val.resize(coo.nnz());
-    std::vector<int> placed(coo.cols, 0); // how many elements of column c are already in place
+    std::vector<int> placed(coo.cols, 0); // ile elementow kolumny c juz wlozylismy
 
     for (int e = 0; e < coo.nnz(); e++)
     {
         int c = coo.col[e];
-        // position = start of the column + number of elements already placed there
+        // pozycja = poczatek kolumny + ile elementow juz tam lezy
         int pos = csc.col_ptr[c] + placed[c];
         csc.row[pos] = coo.row[e];
         csc.val[pos] = coo.val[e];

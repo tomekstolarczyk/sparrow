@@ -268,13 +268,13 @@ Matrix Market *coordinate* (tekstowy COO, indeksy od 1):
 %%MatrixMarket matrix coordinate real general
 % komentarze
 5 4 7          <- wiersze, kolumny, liczba niezer
-3 2 4.0        <- wiersz, kolumna, wartość (w dowolnej kolejności)
+1 1 1.0        <- wiersz, kolumna, wartość
 ...
 ```
 
-Obsługiwane są wartości `real`, `integer` i `pattern` (bez wartości, każde niezero to 1) oraz macierze
-`general` i `symmetric` (zapisany tylko jeden trójkąt). Powtórzone pozycje i indeksy spoza macierzy są
-odrzucane z komunikatem.
+Obsługiwane są wartości `real` i `integer`, macierz zapisana w całości (`general`). Wpisy muszą być
+posortowane po wierszu, a w wierszu po kolumnie, tak jak nasze COO. Plik niespełniający tych warunków
+(albo z indeksem spoza macierzy) jest odrzucany z komunikatem.
 
 ### Co wypisuje program
 

@@ -1,6 +1,6 @@
 %%MatrixMarket matrix coordinate real general
 % 5 x 4 example small enough to check by hand.
-% Entries are deliberately out of order and row 4 is empty.
+% Row 4 is empty.
 %
 %        col 1  col 2  col 3  col 4
 % row 1 [ 1.0    .      .    -3.0 ]
@@ -18,10 +18,10 @@
 % For SpMM see data/example_B.mtx.
 %
 5 4 7
-3 2 4.0
 1 1 1.0
-2 3 2.0
 1 4 -3.0
-5 4 5.0
+2 3 2.0
 3 1 1.5
+3 2 4.0
 5 2 -1.0
+5 4 5.0

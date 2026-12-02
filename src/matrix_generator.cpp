@@ -5,7 +5,7 @@
 
 CooMatrix generateRandom(int rows, int cols, float density, unsigned seed)
 {
-    // random generator and three distributions: row length, column, value
+    // generator liczb losowych i trzy rozklady: dlugosc wiersza, kolumna, wartosc
     std::mt19937 rng(seed);
     std::binomial_distribution<int> rowLength(cols, density);
     std::uniform_int_distribution<int> randomCol(0, cols - 1);
@@ -15,21 +15,21 @@ CooMatrix generateRandom(int rows, int cols, float density, unsigned seed)
     coo.rows = rows;
     coo.cols = cols;
 
-    // we know roughly how many nonzeros there will be, so we reserve memory once
+    // wiemy mniej wiecej ile bedzie niezer 
     size_t expectedNnz = static_cast<size_t>(static_cast<double>(rows) * cols * density);
     coo.row.reserve(expectedNnz);
     coo.col.reserve(expectedNnz);
     coo.val.reserve(expectedNnz);
 
-    std::vector<int> rowCols; // columns of the current row
-    std::vector<bool> taken(cols, false); // a column drawn again is skipped, so no duplicates
+    std::vector<int> rowCols; // kolumny biezacego wiersza
+    std::vector<bool> taken(cols, false); // kolumna wylosowana drugi raz jest pomijana wiec nie ma duplikatow
 
     for (int i = 0; i < rows; i++)
     {
-        // draw the number of nonzeros in row i
+        // losujemy ile niezer ma wiersz i
         int k = rowLength(rng);
 
-        // draw k different columns 
+        // losujemy k roznych kolumn
         rowCols.clear();
         while (static_cast<int>(rowCols.size()) < k)
         {
@@ -41,16 +41,16 @@ CooMatrix generateRandom(int rows, int cols, float density, unsigned seed)
             }
         }
 
-        // COO is sorted by row, then by column
+        // COO jest posortowane po wierszach a w wierszu po kolumnach
         std::sort(rowCols.begin(), rowCols.end());
 
-        // append row i to the matrix
+        // dopisujemy wiersz i do macierzy
         for (int c : rowCols)
         {
             coo.row.push_back(i);
             coo.col.push_back(c);
             coo.val.push_back(randomVal(rng));
-            taken[c] = false; // clean up for the next row
+            taken[c] = false; // sprzatamy przed nastepnym wierszem
         }
     }
 
@@ -59,7 +59,7 @@ CooMatrix generateRandom(int rows, int cols, float density, unsigned seed)
 
 CooMatrix generateBanded(int rows, int cols, int halfWidth, unsigned seed)
 {
-    // the shape of the matrix is fixed, only the values are random
+    // ksztalt macierzy jest staly, losowe sa tylko wartosci
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> randomVal(-1.0f, 1.0f);
 
@@ -67,16 +67,16 @@ CooMatrix generateBanded(int rows, int cols, int halfWidth, unsigned seed)
     coo.rows = rows;
     coo.cols = cols;
 
-    // upper bound: every row has at most 2 * halfWidth + 1 nonzeros
+    // gorne ograniczenie: kazdy wiersz ma najwyzej 2 * halfWidth + 1 niezer
     size_t expectedNnz = static_cast<size_t>(rows) * (2 * halfWidth + 1);
     coo.row.reserve(expectedNnz);
     coo.col.reserve(expectedNnz);
     coo.val.reserve(expectedNnz);
 
-    // full band: every element inside the band is nonzero
+    // pelne pasmo: kazdy element w pasmie jest niezerem
     for (int i = 0; i < rows; i++)
     {
-        // band of row i is columns i-halfWidth .. i+halfWidth, cut to the matrix
+        // pasmo wiersza i to kolumny od i-halfWidth do i+halfWidth, przyciete do macierzy
         int first = std::max(0, i - halfWidth);
         int last = std::min(cols - 1, i + halfWidth);
 
