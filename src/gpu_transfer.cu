@@ -20,7 +20,7 @@ float* copyToDevice(const std::vector<float>& host)
 
 void copyToHost(const float* d_src, size_t count, std::vector<float>& host)
 {
-    host.resize(count); // cudaMemcpy only gets a raw pointer
+    host.resize(count); // cudaMemcpy dostaje tylko surowy wskaznik wiec rozmiar ustawiamy sami
     CUDA_CHECK(cudaMemcpy(host.data(), d_src, count * sizeof(float), cudaMemcpyDeviceToHost));
 }
 

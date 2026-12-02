@@ -4,10 +4,10 @@
 #include <cstdlib>
 #include <vector>
 
-// all GPU memory allocated so far and not freed yet
+// cala zaalokowana i jeszcze niezwolniona pamiec GPU
 static std::vector<void*> deviceAllocations;
 
-// the cuSPARSE handle, nullptr until the first use
+// uchwyt cuSPARSE
 static cusparseHandle_t handle = nullptr;
 
 void* deviceAlloc(size_t bytes)
@@ -55,8 +55,8 @@ void cudaFail(cudaError_t err, const char* call, const char* file, int line)
     fprintf(stderr, "  call:    %s\n", call);
     fprintf(stderr, "  message: %s\n", cudaGetErrorString(err));
 
-    // after a serious error the GPU is left in a broken state and even cudaFree fails;
-    // only then resetting the device is the way to release everything
+    // po powaznym bledzie GPU jest w zepsutym stanie i nawet cudaFree nie dziala,
+    // wtedy jedynym sposobem zeby wszystko zwolnic jest reset urzadzenia
     if (!freeAllDevice())
     {
         cudaDeviceReset();

@@ -5,26 +5,23 @@
 #include <cuda_runtime.h>
 #include <cusparse.h>
 
-// Error handling for CUDA calls: after every GPU operation check its status, 
-// and on an error free the GPU memory and print a message.
+// obsluga bledow CUDA: po kazdej operacji na GPU sprawdzamy status,
+// a przy bledzie wypisujemy komunikat i zwalniamy pamiec GPU
 
-// Every cudaMalloc in the program goes through deviceAlloc, which remembers the pointer.
+// kazdy cudaMalloc w programie idzie przez deviceAlloc, ktory zapamietuje wskaznik
 void* deviceAlloc(size_t bytes);
-// Frees everything allocated by deviceAlloc (and destroys the cuSPARSE handle, if there is one).
-// Returns false if some cudaFree failed.
+// zwalnia wszystko z deviceAlloc, zwraca false jesli jakis cudaFree sie nie udal
 bool freeAllDevice();
 
-// The cuSPARSE handle (the library's state, passed to every cuSPARSE call).
-// Created on the first use, destroyed by freeAllDevice, so it is also released on an error.
+// uchwyt cuSPARSE
 cusparseHandle_t cusparseHandle();
 
-// Prints which CUDA call failed and where, frees the GPU memory and ends the program.
+// wypisuje ktore wywolanie CUDA sie wywalilo i gdzie, zwalnia pamiec GPU i konczy program
 void cudaFail(cudaError_t err, const char* call, const char* file, int line);
-
-// Same as cudaFail, for cuSPARSE calls (they return cusparseStatus_t, not cudaError_t).
+// to samo dla cuSPARSE 
 void cusparseFail(cusparseStatus_t status, const char* call, const char* file, int line);
 
-// Wrap every CUDA call: CUDA_CHECK(cudaMemcpy(...));
+// kazde wywolanie CUDA owijamy: CUDA_CHECK(cudaMemcpy(...));
 #define CUDA_CHECK(call)                                   \
     do                                                     \
     {                                                      \
@@ -35,7 +32,7 @@ void cusparseFail(cusparseStatus_t status, const char* call, const char* file, i
         }                                                  \
     } while (0)
 
-// Wrap every cuSPARSE call: CUSPARSE_CHECK(cusparseSpMV(...));
+// kazde wywolanie cuSPARSE owijamy: CUSPARSE_CHECK(cusparseSpMV(...));
 #define CUSPARSE_CHECK(call)                                   \
     do                                                         \
     {                                                          \
