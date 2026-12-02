@@ -1,7 +1,9 @@
 NVCC      ?= nvcc
+# -arch=native: kompilujemy pod karte ktora jest w tym komputerze
+# -Wall,-Wextra: wszystkie ostrzezenia kompilatora 
 NVCCFLAGS := -O3 -std=c++17 -arch=native -lineinfo -Xcompiler -Wall,-Wextra
 
-# cuSPARSE is part of the CUDA Toolkit, so linking it needs nothing extra to be installed
+# cuSPARSE jest czescia CUDA Toolkit, wiec nic nie trzeba doinstalowywac
 LDLIBS    := -lcusparse
 
 TARGET := sparrow
@@ -10,7 +12,7 @@ HDR    := $(wildcard src/*.h)
 
 all: $(TARGET)
 
-# nvcc compiles both .cu and plain .cpp files
+# nvcc kompiluje i pliki .cu i zwykle .cpp
 $(TARGET): $(SRC) $(HDR)
 	$(NVCC) $(NVCCFLAGS) -o $@ $(SRC) $(LDLIBS)
 

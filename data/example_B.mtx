@@ -1,18 +1,18 @@
 %%MatrixMarket matrix coordinate real general
-% 4 x 3 matrix B for C = A B, with A = data/example_A.mtx.
+% macierz B 4 x 3 do C = A B, gdzie A = data/example_A.mtx
 %
-%        col 1  col 2  col 3
-% row 1 [ 1.0   2.0     .   ]
-% row 2 [  .    1.0     .   ]
-% row 3 [  .     .     1.0  ]
-% row 4 [ 2.0    .    -1.0  ]
+%          kol 1  kol 2  kol 3
+% wiersz 1 [ 1.0   2.0     .   ]
+% wiersz 2 [  .    1.0     .   ]
+% wiersz 3 [  .     .     1.0  ]
+% wiersz 4 [ 2.0    .    -1.0  ]
 %
-% C = A B, computed by hand: row i of C = sum over nonzeros a_ik of a_ik * (row k of B)
-%   row 1:  1*(1, 2, 0) - 3*(2, 0, -1)    = (-5,  2,  3)
-%   row 2:  2*(0, 0, 1)                   = ( 0,  0,  2)
-%   row 3:  1.5*(1, 2, 0) + 4*(0, 1, 0)   = (1.5, 7,  0)
-%   row 4:  empty row of A                = ( 0,  0,  0)
-%   row 5: -1*(0, 1, 0) + 5*(2, 0, -1)    = (10, -1, -5)
+% C = A B policzone recznie: wiersz i C = suma po niezerach a_ik z a_ik * (wiersz k B)
+%   wiersz 1:  1*(1, 2, 0) - 3*(2, 0, -1)    = (-5,  2,  3)
+%   wiersz 2:  2*(0, 0, 1)                   = ( 0,  0,  2)
+%   wiersz 3:  1.5*(1, 2, 0) + 4*(0, 1, 0)   = (1.5, 7,  0)
+%   wiersz 4:  pusty wiersz A                = ( 0,  0,  0)
+%   wiersz 5: -1*(0, 1, 0) + 5*(2, 0, -1)    = (10, -1, -5)
 %
 4 3 6
 1 1 1.0
