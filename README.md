@@ -4,10 +4,10 @@ Mnożenie macierzy rzadkiej przez wektor (SpMV, y = A·x) i przez drugą macierz
 na GPU w CUDA, w formatach COO, CSR i CSC. Każdy wynik jest sprawdzany z wersją na CPU, mierzony
 i porównany z biblioteką NVIDII cuSPARSE.
 
-1. [Co jest inaczej niż w dokumentacji wstępnej](#1-co-jest-inaczej-niż-w-dokumentacji-wstępnej)
-2. [Struktura projektu](#2-struktura-projektu)
-3. [Instrukcja użytkownika](#3-instrukcja-użytkownika)
-4. [Problem](#4-problem)
+1. [Problem](#1-problem)
+2. [Co jest inaczej niż w dokumentacji wstępnej](#2-co-jest-inaczej-niż-w-dokumentacji-wstępnej)
+3. [Struktura projektu](#3-struktura-projektu)
+4. [Instrukcja użytkownika](#4-instrukcja-użytkownika)
 5. [Formaty](#5-formaty)
 6. [Kernele SpMV](#6-kernele-spmv)
 7. [Kernele SpMM](#7-kernele-spmm)
@@ -18,7 +18,33 @@ i porównany z biblioteką NVIDII cuSPARSE.
 
 ---
 
-## 1. Co jest inaczej niż w dokumentacji wstępnej
+## 1. Problem
+
+W SpMV na jedno niezero przypadają 2 działania i 12 B odczytu (wartość, indeks kolumny, element x). O czasie
+decyduje więc pamięć, a nie obliczenia (*memory-bound*):
+
+> czas ≈ ile bajtów naprawdę przenosimy / jak sprawnie wykorzystujemy przepustowość
+
+W macierzy gęstej adresy wynikają z kodu (`i * n + j`), w rzadkiej z danych (`x[col[e]]`) i stąd cała trudność.
+
+**Ile bajtów:**
+- **rozmiar formatu:** COO to 12 B na niezero, CSR i CSC 8 B, bo zamiast tablicy `row` jest krótkie `row_ptr`;
+- **cache:** element x, który leży już w L2, nie idzie z pamięci drugi raz. Stąd macierze pasmowe są szybsze
+  od losowych i stąd „ponad 100%” przepustowości, gdy cała macierz mieści się w L2.
+
+**Jak sprawnie:**
+- **odczyty łączone (coalescing):** pamięć oddaje dane kawałkami po 32 B, więc warp czytający sąsiednie adresy
+  wykorzystuje cały kawałek, a czytający porozrzucane marnuje większość;
+- **podział pracy:** wątki bez pracy nie pytają pamięci, a warp czeka na wątek z najdłuższym wierszem;
+- **`atomicAdd`:** dodawania do tego samego y[i] idą po kolei.
+
+Czas kernela mierzymy przez `cudaEvent` (średnia ze 100 uruchomień SpMV i 20 SpMM, po rozgrzewce).
+% przepustowości teoretycznej (*% peak*) = najkrótszy możliwy czas (najmniejsza liczba bajtów / przepustowość
+karty) / zmierzony czas.
+
+---
+
+## 2. Co jest inaczej niż w dokumentacji wstępnej
 
 Dokumentacja wstępna: [docs/dokumentacja_wstepna.pdf](docs/dokumentacja_wstepna.pdf).
 
@@ -51,7 +77,7 @@ elementy, które z 4 miejscami po przecinku nie są zerem.
 
 ---
 
-## 2. Struktura projektu
+## 3. Struktura projektu
 
 ```
 sparrow/
@@ -77,7 +103,7 @@ kernele i cuSPARSE → porównaj i zmierz → zapisz wynik.
 
 ---
 
-## 3. Instrukcja użytkownika
+## 4. Instrukcja użytkownika
 
 ### Na gpunode3
 
@@ -85,7 +111,7 @@ Sprawdzone na gpunode3 (Tesla T4, CUDA 12.6): `make` działa bez żadnych zmian,
 (wypis w `results/t4.txt`). Po skopiowaniu paczki na gpunode3:
 
 ```bash
-unzip sparrow_Stolarczyk_333090.zip     # rozpakowuje się do katalogu sparrow/
+unzip nazwa_paczki.zip                  # rozpakowuje się do katalogu sparrow/
 cd sparrow
 make
 ./sparrow                               # wszystkie testy
@@ -120,7 +146,7 @@ Z katalogu projektu (ścieżki do `data/`):
 | `n m` | A ma n wierszy i m kolumn |
 | `p` | SpMM: B ma wymiary m × p; SpMV: nieużywane, podać 0 |
 | `paramB` | tylko SpMM, opcjonalnie: gęstość albo pasmo B (domyślnie takie jak A) |
-| `A_file`, `x_file`, `B_file` | pliki z danymi (format w punkcie 1) |
+| `A_file`, `x_file`, `B_file` | pliki z danymi (format w punkcie 2) |
 | `y_file`, `C_file` | plik na wynik (tworzony albo nadpisywany): wynik naszego kernela sprawdzony z CPU |
 
 Przykłady:
@@ -146,33 +172,8 @@ teoretycznej, przyspieszenie względem CPU.
   to `float` (ok. 7 cyfr), więc przy wynikach rzędu tysięcy 4. miejsce po przecinku jest na granicy dokładności.
 - Każde wywołanie CUDA i cuSPARSE jest sprawdzane; przy błędzie program wypisuje, gdzie wystąpił, zwalnia
   całą pamięć GPU i kończy działanie.
-- Program odrzuca generowane A z ponad 200M niezer (ok. 6 GB) i gęste C z ponad 250M elementów (1 GB).
-
----
-
-## 4. Problem
-
-W SpMV na jedno niezero przypadają 2 działania i 12 B odczytu (wartość, indeks kolumny, element x). O czasie
-decyduje więc pamięć, a nie obliczenia (*memory-bound*):
-
-> czas ≈ ile bajtów naprawdę przenosimy / jak sprawnie wykorzystujemy przepustowość
-
-W macierzy gęstej adresy wynikają z kodu (`i * n + j`), w rzadkiej z danych (`x[col[e]]`) i stąd cała trudność.
-
-**Ile bajtów:**
-- **rozmiar formatu:** COO to 12 B na niezero, CSR i CSC 8 B, bo zamiast tablicy `row` jest krótkie `row_ptr`;
-- **cache:** element x, który leży już w L2, nie idzie z pamięci drugi raz. Stąd macierze pasmowe są szybsze
-  od losowych i stąd „ponad 100%” przepustowości, gdy cała macierz mieści się w L2.
-
-**Jak sprawnie:**
-- **odczyty łączone (coalescing):** pamięć oddaje dane kawałkami po 32 B, więc warp czytający sąsiednie adresy
-  wykorzystuje cały kawałek, a czytający porozrzucane marnuje większość;
-- **podział pracy:** wątki bez pracy nie pytają pamięci, a warp czeka na wątek z najdłuższym wierszem;
-- **`atomicAdd`:** dodawania do tego samego y[i] idą po kolei.
-
-Czas kernela mierzymy przez `cudaEvent` (średnia ze 100 uruchomień SpMV i 20 SpMM, po rozgrzewce).
-% przepustowości teoretycznej (*% peak*) = najkrótszy możliwy czas (najmniejsza liczba bajtów / przepustowość
-karty) / zmierzony czas.
+- Program odrzuca z komunikatem generowane A albo B z ponad 200M niezer (ok. 6 GB) i gęste C z ponad 250M
+  elementów (1 GB, także dla danych z plików), żeby za duże dane nie wywróciły go w połowie.
 
 ---
 
@@ -336,21 +337,22 @@ SpMV jest wersja na CSR. W SpMM cuSPARSE to SpGEMM, który daje rzadkie C.
 **Obserwacje**
 
 1. **GPU vs CPU.** Najlepszy nasz kernel jest 20-100× szybszy od CPU, ale kopiowanie trwa dłużej niż liczenie:
-   wysłanie A na GPU to 20-100 czasów SpMV, a pobranie gęstego C (400 MB) ok. 180 ms. GPU opłaca się, gdy
+   wysłanie A (CSR) na GPU to 20-100 czasów SpMV, a pobranie gęstego C (400 MB) ok. 180 ms. GPU opłaca się, gdy
    dane zostają na karcie na wiele operacji.
 2. **Scalar vs vector.** Przy krótkich wierszach wygrywa wątek na wiersz (CSR scalar, tu też CSC), przy długich
    CSR vector: przy 3 niezerach CSR vector jest 5× wolniejszy, bo 29 z 32 wątków nie ma pracy. Granica leży
-   między 17 a 33 niezerami na wiersz, w okolicy rozmiaru warpu (ten sam wniosek co u Bella i Garlanda).
-3. **Pasmo.** Macierz pasmowa jest zwykle 1,2-2,5× szybsza od losowej, bo sąsiednie wiersze czytają te same
+   w okolicy rozmiaru warpu: 17-33 niezer na wiersz dla macierzy losowych, 33-65 dla pasmowych (ten sam
+   wniosek co u Bella i Garlanda).
+3. **Pasmo.** Przy 17-65 niezerach na wiersz macierz pasmowa jest zwykle 1,2-2,2× szybsza od losowej, bo sąsiednie wiersze czytają te same
    elementy x z cache. Przy k ≤ 4 cała mieści się w 48 MB L2 i program pokazuje ponad 100% peak.
-4. **SpMM vs cuSPARSE.** Gdy iloczynów jest mało, cuSPARSE jest 4-5× szybszy; gdy dużo, wygrywamy my (B 100
+4. **SpMM vs cuSPARSE.** Gdy iloczynów jest mało, cuSPARSE jest 2,5-5× szybszy; gdy dużo, wygrywamy my (B 100
    na wiersz: 13×). Nasze kernele mają podłogę ok. 0,7 ms (zerowanie 400 MB gęstego C), ale iloczyn jest tani,
    bo jego miejsce w C znamy od razu. cuSPARSE każdy iloczyn scala z rzadkim wierszem wyniku, więc przegrywa
    nawet przy C wypełnionym w 1,3% (k = 32: 4,64 ms przy naszych 0,95 ms).
 5. **T4 (gpunode3).** Wszystko jest wolniejsze, a różnice między kartami biorą się głównie z 12× mniejszego L2
    (4 MB zamiast 48 MB):
-   - kernele z odczytami łączonymi (CSR vector przy długich wierszach, cuSPARSE) są ok. 2-3× wolniejsze, mniej
-     więcej zgodnie ze stosunkiem przepustowości (2,1×);
+   - kernele z odczytami łączonymi (CSR vector przy długich wierszach, cuSPARSE) są ok. 2-3,5× wolniejsze, czyli
+     trochę więcej niż stosunek przepustowości (2,1×);
    - te z rozrzuconym dostępem tracą dużo więcej: CSC przy 65 niezerach na wiersz trwa 17,5 ms przy 2,2 ms
      CSR vector, a granica scalar / vector przesuwa się na 9-17 niezer;
    - w SpMM z losową B (10 i 100 na wiersz) najlepszy z naszych jest COO, przy 100 2,3× szybszy od CSR vector.
@@ -367,7 +369,7 @@ brzegowe (pusty wiersz, macierze niekwadratowe, C całe gęste albo z jednym nie
 na RTX 5070 i na T4, a `compute-sanitizer` nie pokazuje błędów pamięci ani wycieków.
 
 **Wydajność.** Kernele to wersje podstawowe: SpMV według Bella i Garlanda, SpMM to ta sama logika na rzadkiej B.
-Najlepsze nasze SpMV wykorzystują na RTX 55-85% przepustowości pamięci, cuSPARSE do 95%. Ponieważ SpMV jest
+Najlepsze nasze SpMV wykorzystują na RTX ok. 55-85% przepustowości pamięci, cuSPARSE do 95%. Ponieważ SpMV jest
 memory-bound, cuSPARSE na regularnych macierzach nie może być od nas dużo szybszy. W SpMM wygrywamy, gdy
 iloczynów jest dużo, a przegrywamy, gdy jest ich mało.
 
