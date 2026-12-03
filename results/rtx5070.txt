@@ -1,0 +1,541 @@
+Usage:
+  ./sparrow                                                    all tests
+  ./sparrow operation format matrix_type n m param p [paramB]  one run, generated matrices
+  ./sparrow spmv format file A_file x_file y_file              one run, y = A x from files
+  ./sparrow spmm format file A_file B_file C_file              one run, C = A B from files
+
+  operation    spmv (y = A x) or spmm (C = A B, A and B sparse)
+  format       coo, csr, csc or all
+  matrix_type  random: param = density, 0 < param <= 1
+               banded: param = half-width k >= 0 (nonzeros where |i - j| <= k)
+  n m          A is n x m
+  p            spmm: B is m x p, of the same type as A; spmv: not used, give 0
+  paramB       spmm only, optional: param of B (without it B has the same param as A)
+  files        text, indices from 0, the result (y_file or C_file) is written in the same format:
+                 matrix: first line 'rows, cols, nnz', then 'row, col, value' sorted by row and column
+                 vector: first line 'size', then one element per line
+
+Examples:
+  ./sparrow spmv all banded 200000 200000 2 0
+  ./sparrow spmm csr random 100000 1000 0.01 1000 0.1
+  ./sparrow spmv all file data/example_A.csv data/example_x.csv y.csv
+  ./sparrow spmm all file data/MC2.csv data/MR2.csv C.csv
+
+No arguments given, so all the tests run:
+
+=== 1. Data from files: small examples (results by hand in data/example_y.csv and example_C.csv) and the example matrices MC2, MR2, RND1, RND2 ===
+
+SpMV y = A x
+  A: data/example_A.csv, 5 x 4: nnz = 7, read in 0.0 ms
+  x: data/example_x.csv, 4 elements, read in 0.0 ms
+  CPU: conversions 0.0 ms, SpMV 0.000 ms
+  host -> device: COO 0.3 ms, CSR 0.0 ms, CSC 0.3 ms
+  check against the CPU:
+    COO           OK, largest error = 0.0e+00 of sum |products|
+    CSR scalar    OK, largest error = 0.0e+00 of sum |products|
+    CSR vector    OK, largest error = 0.0e+00 of sum |products|
+    CSC           OK, largest error = 0.0e+00 of sum |products|
+    cuSPARSE COO  OK, largest error = 0.0e+00 of sum |products|
+    cuSPARSE CSR  OK, largest error = 0.0e+00 of sum |products|
+    cuSPARSE CSC  OK, largest error = 0.0e+00 of sum |products|
+  device -> host: y 0.006 ms
+  y = -11 6 9.5 0 18
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               0.000       1.0       8.7        -      1.0x
+    COO               0.003       0.0       0.0     0.0%      0.0x
+    CSR scalar        0.002       0.0       0.1     0.0%      0.0x
+    CSR vector        0.002       0.0       0.1     0.0%      0.0x
+    CSC               0.003       0.0       0.0     0.0%      0.0x
+    cuSPARSE COO      0.003       0.0       0.0     0.0%      0.0x
+    cuSPARSE CSR      0.006       0.0       0.0     0.0%      0.0x
+    cuSPARSE CSC      0.006       0.0       0.0     0.0%      0.0x
+  note: the matrix fits in the L2 cache, % peak is too high
+
+SpMM C = A B
+  A: data/example_A.csv, 5 x 4: nnz = 7, read in 0.0 ms
+  B: data/example_B.csv, 4 x 3: nnz = 6, read in 0.0 ms
+  products a_ik * b_kj: 11, C: 5 x 3 = 0.0 MB
+  CPU: conversions 0.0 ms, SpMM 0.000 ms
+  host -> device (A and B): COO 0.1 ms, CSR 0.0 ms, CSC 0.0 ms
+  check against the CPU:
+    COO           OK, largest error = 0.0e+00 of sum |products|
+    CSR scalar    OK, largest error = 0.0e+00 of sum |products|
+    CSR vector    OK, largest error = 0.0e+00 of sum |products|
+    CSC           OK, largest error = 0.0e+00 of sum |products|
+    cuSPARSE*     OK, largest error = 0.0e+00 of sum |products|
+  device -> host: C 0.006 ms
+        -5      2      3
+         0      0      2
+       1.5      7      0
+         0      0      0
+        10     -1     -5
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               0.000       0.3       3.0        -      1.0x
+    COO               0.006       0.0       0.0     0.0%      0.0x
+    CSR scalar        0.004       0.0       0.1     0.0%      0.0x
+    CSR vector        0.003       0.0       0.1     0.0%      0.0x
+    CSC               0.003       0.0       0.1     0.0%      0.0x
+    cuSPARSE*         0.160       0.0       0.0     0.0%      0.0x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 9 (60.0% of C), our kernels give a dense C
+  note: the data fits in the L2 cache, % peak is too high
+
+SpMM C = A B
+  A: data/MC2.csv, 1024 x 1024: nnz = 1024, read in 0.1 ms
+  B: data/MR2.csv, 1024 x 1024: nnz = 1024, read in 0.1 ms
+  products a_ik * b_kj: 1048576, C: 1024 x 1024 = 4.2 MB
+  CPU: conversions 0.0 ms, SpMM 0.360 ms
+  host -> device (A and B): COO 0.1 ms, CSR 0.0 ms, CSC 0.0 ms
+  check against the CPU:
+    COO           OK, largest error = 0.0e+00 of sum |products|
+    CSR scalar    OK, largest error = 0.0e+00 of sum |products|
+    CSR vector    OK, largest error = 0.0e+00 of sum |products|
+    CSC           OK, largest error = 0.0e+00 of sum |products|
+    cuSPARSE*     OK, largest error = 0.0e+00 of sum |products|
+  device -> host: C 0.417 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               0.360       5.8      11.7        -      1.0x
+    COO               0.013     157.4     316.7    47.1%     27.0x
+    CSR scalar        0.280       7.5      15.1     2.2%      1.3x
+    CSR vector        0.014     146.6     294.9    43.9%     25.1x
+    CSC               0.031      68.2     137.2    20.4%     11.7x
+    cuSPARSE*         0.525       4.0      16.0     2.4%      0.7x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 1048576 (100.0% of C), our kernels give a dense C
+  note: the data fits in the L2 cache, % peak is too high
+
+SpMM C = A B
+  A: data/MR2.csv, 1024 x 1024: nnz = 1024, read in 0.1 ms
+  B: data/MC2.csv, 1024 x 1024: nnz = 1024, read in 0.1 ms
+  products a_ik * b_kj: 1024, C: 1024 x 1024 = 4.2 MB
+  CPU: conversions 0.0 ms, SpMM 0.103 ms
+  host -> device (A and B): COO 0.1 ms, CSR 0.0 ms, CSC 0.0 ms
+  check against the CPU:
+    COO           OK, largest error = 0.0e+00 of sum |products|
+    CSR scalar    OK, largest error = 0.0e+00 of sum |products|
+    CSR vector    OK, largest error = 0.0e+00 of sum |products|
+    CSC           OK, largest error = 0.0e+00 of sum |products|
+    cuSPARSE*     OK, largest error = 0.0e+00 of sum |products|
+  device -> host: C 0.344 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               0.103       0.0      40.9        -      1.0x
+    COO               0.008       0.2     496.5    73.9%     12.1x
+    CSR scalar        0.172       0.0      24.5     3.7%      0.6x
+    CSR vector        0.191       0.0      22.0     3.3%      0.5x
+    CSC               0.008       0.2     513.7    76.4%     12.6x
+    cuSPARSE*         0.127       0.0       0.2     0.0%      0.8x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 1 (0.0% of C), our kernels give a dense C
+  note: the data fits in the L2 cache, % peak is too high
+
+SpMM C = A B
+  A: data/RND1.csv, 1023 x 999: nnz = 10546, read in 1.0 ms
+  B: data/RND2.csv, 999 x 1023: nnz = 10669, read in 1.0 ms
+  products a_ik * b_kj: 113045, C: 1023 x 1023 = 4.2 MB
+  CPU: conversions 0.2 ms, SpMM 0.186 ms
+  host -> device (A and B): COO 0.3 ms, CSR 0.1 ms, CSC 0.1 ms
+  check against the CPU:
+    COO           OK, largest error = 1.5e-07 of sum |products|
+    CSR scalar    OK, largest error = 1.9e-07 of sum |products|
+    CSR vector    OK, largest error = 1.9e-07 of sum |products|
+    CSC           OK, largest error = 1.8e-07 of sum |products|
+    cuSPARSE*     OK, largest error = 1.8e-07 of sum |products|
+  device -> host: C 0.359 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               0.186       1.2      23.4        -      1.0x
+    COO               0.021      10.8     211.8    31.5%      8.9x
+    CSR scalar        0.081       2.8      53.9     8.0%      2.3x
+    CSR vector        0.012      18.4     354.9    52.8%     15.1x
+    CSC               0.015      15.2     292.8    43.6%     12.5x
+    cuSPARSE*         0.175       1.3       5.5     0.8%      1.1x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 96729 (9.2% of C), our kernels give a dense C
+  note: the data fits in the L2 cache, % peak is too high
+
+=== 2. SpMV, different sparsity: random A with 3, 9, 17, 33 and 65 nonzeros per row ===
+
+SpMV y = A x
+  A: random 500000 x 500000, density 6e-06: nnz = 1501644 (3.0 per row)
+  generated A and x in 68.9 ms
+  CPU: conversions 25.9 ms, SpMV 3.485 ms
+  host -> device: COO 1.2 ms, CSR 0.8 ms, CSC 0.9 ms
+  check against the CPU:
+    COO           OK, largest error = 2.2e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.2e-07 of sum |products|
+    CSR vector    OK, largest error = 2.1e-07 of sum |products|
+    CSC           OK, largest error = 2.0e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 2.2e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 2.2e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 2.2e-07 of sum |products|
+  device -> host: y 0.158 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               3.485       0.9       5.2        -      1.0x
+    COO               0.039      77.2     566.1    84.2%     89.6x
+    CSR scalar        0.035      85.8     514.3    76.5%     99.5x
+    CSR vector        0.167      18.0     107.9    16.1%     20.9x
+    CSC               0.036      83.0     497.8    74.1%     96.3x
+    cuSPARSE COO      0.053      57.2     419.1    62.4%     66.3x
+    cuSPARSE CSR      0.057      52.5     315.1    46.9%     60.9x
+    cuSPARSE CSC      0.050      59.7     357.9    53.3%     69.2x
+  note: the matrix fits in the L2 cache, % peak is too high
+
+SpMV y = A x
+  A: random 500000 x 500000, density 1.8e-05: nnz = 4511259 (9.0 per row)
+  generated A and x in 195.7 ms
+  CPU: conversions 75.3 ms, SpMV 4.963 ms
+  host -> device: COO 3.2 ms, CSR 2.1 ms, CSC 2.2 ms
+  check against the CPU:
+    COO           OK, largest error = 3.1e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.2e-07 of sum |products|
+    CSR vector    OK, largest error = 2.4e-07 of sum |products|
+    CSC           OK, largest error = 2.1e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 2.6e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 2.6e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 2.4e-07 of sum |products|
+  device -> host: y 0.152 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               4.963       1.8       8.5        -      1.0x
+    COO               0.143      63.0     405.9    60.4%     34.7x
+    CSR scalar        0.111      81.2     378.9    56.4%     44.7x
+    CSR vector        0.179      50.5     235.5    35.0%     27.8x
+    CSC               0.109      82.7     385.9    57.4%     45.5x
+    cuSPARSE COO      0.146      61.6     397.1    59.1%     33.9x
+    cuSPARSE CSR      0.152      59.2     276.1    41.1%     32.6x
+    cuSPARSE CSC      0.121      74.5     347.6    51.7%     41.0x
+  note: the matrix fits in the L2 cache, % peak is too high
+
+SpMV y = A x
+  A: random 500000 x 500000, density 3.4e-05: nnz = 8507496 (17.0 per row)
+  generated A and x in 303.0 ms
+  CPU: conversions 149.1 ms, SpMV 6.591 ms
+  host -> device: COO 5.8 ms, CSR 3.8 ms, CSC 3.9 ms
+  check against the CPU:
+    COO           OK, largest error = 2.8e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.2e-07 of sum |products|
+    CSR vector    OK, largest error = 2.7e-07 of sum |products|
+    CSC           OK, largest error = 2.2e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 3.1e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 3.1e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 2.4e-07 of sum |products|
+  device -> host: y 0.153 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               6.591       2.6      11.2        -      1.0x
+    COO               0.367      46.3     289.0    43.0%     18.0x
+    CSR scalar        0.223      76.5     332.8    49.5%     29.6x
+    CSR vector        0.258      66.0     287.4    42.8%     25.6x
+    CSC               0.205      83.0     361.4    53.8%     32.2x
+    cuSPARSE COO      0.236      72.2     450.3    67.0%     28.0x
+    cuSPARSE CSR      0.250      68.1     296.6    44.1%     26.4x
+    cuSPARSE CSC      0.197      86.4     376.0    55.9%     33.5x
+
+SpMV y = A x
+  A: random 500000 x 500000, density 6.6e-05: nnz = 16511680 (33.0 per row)
+  generated A and x in 542.0 ms
+  CPU: conversions 301.6 ms, SpMV 10.458 ms
+  host -> device: COO 11.0 ms, CSR 7.4 ms, CSC 7.3 ms
+  check against the CPU:
+    COO           OK, largest error = 3.2e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.2e-07 of sum |products|
+    CSR vector    OK, largest error = 2.8e-07 of sum |products|
+    CSC           OK, largest error = 2.0e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 2.5e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 2.5e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 1.9e-07 of sum |products|
+  device -> host: y 0.143 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              10.458       3.2      13.2        -      1.0x
+    COO               1.101      30.0     183.6    27.3%      9.5x
+    CSR scalar        0.491      67.3     281.4    41.9%     21.3x
+    CSR vector        0.374      88.3     369.4    55.0%     28.0x
+    CSC               0.433      76.4     319.3    47.5%     24.2x
+    cuSPARSE COO      0.495      66.7     408.0    60.7%     21.1x
+    cuSPARSE CSR      0.478      69.1     288.8    43.0%     21.9x
+    cuSPARSE CSC      0.366      90.2     377.0    56.1%     28.6x
+
+SpMV y = A x
+  A: random 500000 x 500000, density 0.00013: nnz = 32502171 (65.0 per row)
+  generated A and x in 1076.4 ms
+  CPU: conversions 576.1 ms, SpMV 18.522 ms
+  host -> device: COO 21.1 ms, CSR 14.1 ms, CSC 14.2 ms
+  check against the CPU:
+    COO           OK, largest error = 3.1e-07 of sum |products|
+    CSR scalar    OK, largest error = 1.7e-07 of sum |products|
+    CSR vector    OK, largest error = 2.4e-07 of sum |products|
+    CSC           OK, largest error = 2.2e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 2.9e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 2.9e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 1.5e-07 of sum |products|
+  device -> host: y 0.146 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              18.522       3.5      14.4        -      1.0x
+    COO               3.190      20.4     123.5    18.4%      5.8x
+    CSR scalar        1.083      60.0     245.6    36.5%     17.1x
+    CSR vector        0.699      93.0     380.7    56.6%     26.5x
+    CSC               0.932      69.8     285.5    42.5%     19.9x
+    cuSPARSE COO      0.961      67.6     409.9    61.0%     19.3x
+    cuSPARSE CSR      0.931      69.8     285.6    42.5%     19.9x
+    cuSPARSE CSC      0.715      90.9     372.1    55.4%     25.9x
+
+=== 3. SpMV, different band width: banded A, half-width 1 to 32 (the same row lengths as in 2.) ===
+
+SpMV y = A x
+  A: banded 500000 x 500000, half-width 1: nnz = 1499998 (3.0 per row)
+  generated A and x in 11.9 ms
+  CPU: conversions 14.4 ms, SpMV 0.598 ms
+  host -> device: COO 1.2 ms, CSR 0.7 ms, CSC 1.0 ms
+  check against the CPU:
+    COO           OK, largest error = 1.3e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.1e-07 of sum |products|
+    CSR vector    OK, largest error = 1.8e-07 of sum |products|
+    CSC           OK, largest error = 1.8e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 1.8e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 1.8e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 1.3e-07 of sum |products|
+  device -> host: y 0.188 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               0.598       5.0      30.1        -      1.0x
+    COO               0.014     207.7    1523.0   226.6%     41.4x
+    CSR scalar        0.010     289.4    1736.6   258.4%     57.7x
+    CSR vector        0.149      20.1     120.5    17.9%      4.0x
+    CSC               0.010     289.6    1737.7   258.6%     57.7x
+    cuSPARSE COO      0.016     182.7    1340.0   199.4%     36.4x
+    cuSPARSE CSR      0.018     162.6     975.3   145.1%     32.4x
+    cuSPARSE CSC      0.018     162.6     975.4   145.1%     32.4x
+  note: the matrix fits in the L2 cache, % peak is too high
+
+SpMV y = A x
+  A: banded 500000 x 500000, half-width 4: nnz = 4499980 (9.0 per row)
+  generated A and x in 32.3 ms
+  CPU: conversions 34.4 ms, SpMV 1.687 ms
+  host -> device: COO 3.5 ms, CSR 2.0 ms, CSC 2.2 ms
+  check against the CPU:
+    COO           OK, largest error = 2.2e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.6e-07 of sum |products|
+    CSR vector    OK, largest error = 2.8e-07 of sum |products|
+    CSC           OK, largest error = 2.9e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 2.6e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 2.6e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 2.4e-07 of sum |products|
+  device -> host: y 0.151 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               1.687       5.3      24.9        -      1.0x
+    COO               0.103      87.6     564.7    84.0%     16.4x
+    CSR scalar        0.019     477.0    2226.1   331.2%     89.4x
+    CSR vector        0.148      60.9     284.2    42.3%     11.4x
+    CSC               0.024     374.6    1748.0   260.1%     70.2x
+    cuSPARSE COO      0.066     137.2     884.3   131.6%     25.7x
+    cuSPARSE CSR      0.066     136.8     638.4    95.0%     25.6x
+    cuSPARSE CSC      0.066     136.9     638.9    95.1%     25.7x
+  note: the matrix fits in the L2 cache, % peak is too high
+
+SpMV y = A x
+  A: banded 500000 x 500000, half-width 8: nnz = 8499928 (17.0 per row)
+  generated A and x in 65.5 ms
+  CPU: conversions 62.0 ms, SpMV 3.357 ms
+  host -> device: COO 5.9 ms, CSR 3.9 ms, CSC 4.0 ms
+  check against the CPU:
+    COO           OK, largest error = 2.8e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.5e-07 of sum |products|
+    CSR vector    OK, largest error = 2.6e-07 of sum |products|
+    CSC           OK, largest error = 3.4e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 3.5e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 3.5e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 2.8e-07 of sum |products|
+  device -> host: y 0.147 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               3.357       5.1      22.0        -      1.0x
+    COO               0.297      57.1     356.3    53.0%     11.3x
+    CSR scalar        0.132     128.8     560.6    83.4%     25.4x
+    CSR vector        0.304      56.0     243.6    36.3%     11.1x
+    CSC               0.133     127.7     555.9    82.7%     25.2x
+    cuSPARSE COO      0.129     131.4     819.2   121.9%     25.9x
+    cuSPARSE CSR      0.126     134.9     587.1    87.4%     26.6x
+    cuSPARSE CSC      0.126     134.6     585.8    87.2%     26.6x
+
+SpMV y = A x
+  A: banded 500000 x 500000, half-width 16: nnz = 16499728 (33.0 per row)
+  generated A and x in 129.5 ms
+  CPU: conversions 121.9 ms, SpMV 5.342 ms
+  host -> device: COO 10.9 ms, CSR 7.3 ms, CSC 7.3 ms
+  check against the CPU:
+    COO           OK, largest error = 3.3e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.0e-07 of sum |products|
+    CSR vector    OK, largest error = 2.8e-07 of sum |products|
+    CSC           OK, largest error = 3.0e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 3.0e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 3.0e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 3.0e-07 of sum |products|
+  device -> host: y 0.147 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU               5.342       6.2      25.8        -      1.0x
+    COO               0.835      39.5     242.0    36.0%      6.4x
+    CSR scalar        0.247     133.8     559.6    83.3%     21.7x
+    CSR vector        0.363      90.8     379.9    56.5%     14.7x
+    CSC               0.267     123.4     515.9    76.8%     20.0x
+    cuSPARSE COO      0.361      91.3     559.2    83.2%     14.8x
+    cuSPARSE CSR      0.237     139.3     582.5    86.7%     22.5x
+    cuSPARSE CSC      0.241     137.2     573.5    85.3%     22.2x
+
+SpMV y = A x
+  A: banded 500000 x 500000, half-width 32: nnz = 32498944 (65.0 per row)
+  generated A and x in 251.7 ms
+  CPU: conversions 237.9 ms, SpMV 11.246 ms
+  host -> device: COO 21.2 ms, CSR 14.1 ms, CSC 14.1 ms
+  check against the CPU:
+    COO           OK, largest error = 3.5e-07 of sum |products|
+    CSR scalar    OK, largest error = 1.6e-07 of sum |products|
+    CSR vector    OK, largest error = 2.4e-07 of sum |products|
+    CSC           OK, largest error = 3.6e-07 of sum |products|
+    cuSPARSE COO  OK, largest error = 3.0e-07 of sum |products|
+    cuSPARSE CSR  OK, largest error = 3.0e-07 of sum |products|
+    cuSPARSE CSC  OK, largest error = 3.0e-07 of sum |products|
+  device -> host: y 0.141 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              11.246       5.8      23.7        -      1.0x
+    COO               2.271      28.6     173.5    25.8%      5.0x
+    CSR scalar        0.576     112.8     461.4    68.7%     19.5x
+    CSR vector        0.462     140.7     575.6    85.6%     24.3x
+    CSC               0.662      98.2     401.9    59.8%     17.0x
+    cuSPARSE COO      0.627     103.7     628.6    93.5%     17.9x
+    cuSPARSE CSR      0.416     156.1     638.7    95.0%     27.0x
+    cuSPARSE CSC      0.416     156.1     638.8    95.0%     27.0x
+
+=== 4. SpMM, different sparsity of B: A with 1M nonzeros, B 1000 x 1000 with 1, 10 and 100 per row ===
+
+SpMM C = A B
+  A: random 100000 x 1000, density 0.01: nnz = 1000566 (10.0 per row)
+  B: random 1000 x 1000, density 0.001: nnz = 961 (1.0 per row)
+  generated A and B in 38.4 ms
+  products a_ik * b_kj: 961437, C: 100000 x 1000 = 400.0 MB
+  CPU: conversions 9.1 ms, SpMM 30.481 ms
+  host -> device (A and B): COO 0.9 ms, CSR 0.6 ms, CSC 0.6 ms
+  check against the CPU:
+    COO           OK, largest error = 1.9e-08 of sum |products|
+    CSR scalar    OK, largest error = 1.2e-07 of sum |products|
+    CSR vector    OK, largest error = 1.2e-07 of sum |products|
+    CSC           OK, largest error = 3.0e-08 of sum |products|
+    cuSPARSE*     OK, largest error = 8.1e-08 of sum |products|
+  device -> host: C 177.197 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              30.481       0.1      13.4        -      1.0x
+    COO               1.460       1.3     282.1    42.0%     20.9x
+    CSR scalar        1.049       1.8     389.4    57.9%     29.1x
+    CSR vector        0.983       2.0     415.5    61.8%     31.0x
+    CSC               1.033       1.9     395.1    58.8%     29.5x
+    cuSPARSE*         0.230       8.4      71.8    10.7%    132.8x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 957060 (1.0% of C), our kernels give a dense C
+
+SpMM C = A B
+  A: random 100000 x 1000, density 0.01: nnz = 1003668 (10.0 per row)
+  B: random 1000 x 1000, density 0.01: nnz = 10050 (10.1 per row)
+  generated A and B in 41.5 ms
+  products a_ik * b_kj: 10092550, C: 100000 x 1000 = 400.0 MB
+  CPU: conversions 7.8 ms, SpMM 47.712 ms
+  host -> device (A and B): COO 0.9 ms, CSR 0.6 ms, CSC 0.5 ms
+  check against the CPU:
+    COO           OK, largest error = 1.5e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.0e-07 of sum |products|
+    CSR vector    OK, largest error = 2.0e-07 of sum |products|
+    CSC           OK, largest error = 1.6e-07 of sum |products|
+    cuSPARSE*     OK, largest error = 1.5e-07 of sum |products|
+  device -> host: C 183.200 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              47.712       0.4       8.6        -      1.0x
+    COO               1.947      10.4     211.7    31.5%     24.5x
+    CSR scalar        4.794       4.2      85.2    12.7%     10.0x
+    CSR vector        1.822      11.1     224.2    33.4%     26.2x
+    CSC               3.896       5.2     104.8    15.6%     12.2x
+    cuSPARSE*         2.093       9.6      41.0     6.1%     22.8x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 9602064 (9.6% of C), our kernels give a dense C
+
+SpMM C = A B
+  A: random 100000 x 1000, density 0.01: nnz = 1002007 (10.0 per row)
+  B: random 1000 x 1000, density 0.1: nnz = 100033 (100.0 per row)
+  generated A and B in 45.2 ms
+  products a_ik * b_kj: 100220024, C: 100000 x 1000 = 400.0 MB
+  CPU: conversions 8.8 ms, SpMM 77.586 ms
+  host -> device (A and B): COO 1.0 ms, CSR 0.6 ms, CSC 0.6 ms
+  check against the CPU:
+    COO           OK, largest error = 2.4e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.4e-07 of sum |products|
+    CSR vector    OK, largest error = 2.4e-07 of sum |products|
+    CSC           OK, largest error = 2.3e-07 of sum |products|
+    cuSPARSE*     OK, largest error = 2.3e-07 of sum |products|
+  device -> host: C 181.147 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              77.586       2.6       5.3        -      1.0x
+    COO               2.928      68.4     141.1    21.0%     26.5x
+    CSR scalar       21.354       9.4      19.2     2.9%      3.6x
+    CSR vector        2.493      80.4     164.1    24.4%     31.1x
+    CSC               5.766      34.8      70.9    10.6%     13.5x
+    cuSPARSE*        33.696       5.9      15.3     2.3%      2.3x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 63312370 (63.3% of C), our kernels give a dense C
+
+=== 5. SpMM, different band width: A and B banded 10000 x 10000, half-width 1, 8 and 32 ===
+
+SpMM C = A B
+  A: banded 10000 x 10000, half-width 1: nnz = 29998 (3.0 per row)
+  B: banded 10000 x 10000, half-width 1: nnz = 29998 (3.0 per row)
+  generated A and B in 0.3 ms
+  products a_ik * b_kj: 89990, C: 10000 x 10000 = 400.0 MB
+  CPU: conversions 0.2 ms, SpMM 22.942 ms
+  host -> device (A and B): COO 0.2 ms, CSR 0.1 ms, CSC 0.1 ms
+  check against the CPU:
+    COO           OK, largest error = 1.5e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.1e-07 of sum |products|
+    CSR vector    OK, largest error = 2.1e-07 of sum |products|
+    CSC           OK, largest error = 1.6e-07 of sum |products|
+    cuSPARSE*     OK, largest error = 1.5e-07 of sum |products|
+  device -> host: C 179.415 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              22.942       0.0      17.5        -      1.0x
+    COO               0.725       0.2     552.7    82.2%     31.6x
+    CSR scalar        0.676       0.3     592.4    88.1%     33.9x
+    CSR vector        0.646       0.3     620.0    92.3%     35.5x
+    CSC               0.707       0.3     566.6    84.3%     32.5x
+    cuSPARSE*         0.131       1.4       7.6     1.1%    174.5x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 49994 (0.0% of C), our kernels give a dense C
+
+SpMM C = A B
+  A: banded 10000 x 10000, half-width 8: nnz = 169928 (17.0 per row)
+  B: banded 10000 x 10000, half-width 8: nnz = 169928 (17.0 per row)
+  generated A and B in 1.8 ms
+  products a_ik * b_kj: 2887960, C: 10000 x 10000 = 400.0 MB
+  CPU: conversions 1.5 ms, SpMM 24.670 ms
+  host -> device (A and B): COO 0.4 ms, CSR 0.3 ms, CSC 0.2 ms
+  check against the CPU:
+    COO           OK, largest error = 2.7e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.0e-07 of sum |products|
+    CSR vector    OK, largest error = 2.0e-07 of sum |products|
+    CSC           OK, largest error = 2.6e-07 of sum |products|
+    cuSPARSE*     OK, largest error = 2.6e-07 of sum |products|
+  device -> host: C 178.788 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              24.670       0.2      16.3        -      1.0x
+    COO               0.970       6.0     416.6    62.0%     25.4x
+    CSR scalar        0.729       7.9     552.3    82.2%     33.8x
+    CSR vector        0.658       8.8     612.0    91.1%     37.5x
+    CSC               0.865       6.7     465.6    69.3%     28.5x
+    cuSPARSE*         0.249      23.2      22.0     3.3%     99.2x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 329728 (0.3% of C), our kernels give a dense C
+
+SpMM C = A B
+  A: banded 10000 x 10000, half-width 32: nnz = 648944 (64.9 per row)
+  B: banded 10000 x 10000, half-width 32: nnz = 648944 (64.9 per row)
+  generated A and B in 7.4 ms
+  products a_ik * b_kj: 42135600, C: 10000 x 10000 = 400.0 MB
+  CPU: conversions 10.6 ms, SpMM 37.213 ms
+  host -> device (A and B): COO 1.2 ms, CSR 0.8 ms, CSC 0.7 ms
+  check against the CPU:
+    COO           OK, largest error = 2.7e-07 of sum |products|
+    CSR scalar    OK, largest error = 2.3e-07 of sum |products|
+    CSR vector    OK, largest error = 2.3e-07 of sum |products|
+    CSC           OK, largest error = 3.2e-07 of sum |products|
+    cuSPARSE*     OK, largest error = 2.8e-07 of sum |products|
+  device -> host: C 182.815 ms
+                  time [ms]   GFLOP/s      GB/s   % peak    vs CPU
+    CPU              37.213       2.3      11.0        -      1.0x
+    COO               1.875      44.9     221.6    33.0%     19.8x
+    CSR scalar        2.386      35.3     172.0    25.6%     15.6x
+    CSR vector        0.954      88.3     430.2    64.0%     39.0x
+    CSC               2.595      32.5     158.2    23.5%     14.3x
+    cuSPARSE*         4.642      18.2       4.5     0.7%      8.0x
+  * cuSPARSE SpGEMM gives C in CSR: nnz(C) = 1285840 (1.3% of C), our kernels give a dense C
+
+all checks passed

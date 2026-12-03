@@ -1,2 +1,3 @@
 sparrow
-results/
+results/*.csv
+results/t4/
