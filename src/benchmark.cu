@@ -4,7 +4,7 @@
 #include <cstdio>
 
 #include "gpu_resources.h"
-#include "gpu_transfer.h"
+#include "cpu_gpu_transfer.h"
 #include "spmm_cpu.h"
 #include "spmm_cusparse.h"
 #include "spmm_gpu.h"
@@ -183,7 +183,7 @@ static void runSpmv(SpmvKernel kernel, const SpmvGpuData& d)
     }
 }
 
-bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x, Format format)
+bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x, Format format, std::vector<float>& yGpu)
 {
     int rows = coo.rows;
     int cols = coo.cols;
@@ -240,6 +240,7 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x, Format for
 
     // ========== 4. pierwszy przebieg kazdego wariantu: rozgrzewka i sprawdzenie z CPU ==========
     bool allOk = true;
+    SpmvKernel resultKernel = SPMV_COO; // ostatni sprawdzony kernel, jego y wraca na CPU
     printf("  check against the CPU:\n");
     for (int k = 0; k < SPMV_VARIANT_COUNT; k++)
     {
@@ -253,17 +254,23 @@ bool benchmarkSpmv(const CooMatrix& coo, const std::vector<float>& x, Format for
 
             runSpmv(static_cast<SpmvKernel>(k), d);
             allOk = checkGpuResult(d.y, yCpu, absSum) && allOk;
+
+            if (k < KERNEL_COUNT)
+            {
+                resultKernel = static_cast<SpmvKernel>(k);
+            }
         }
     }
 
-    // device -> host: wraca tylko y
-    std::vector<float> yGpu;
+    // device -> host: wraca tylko y. cuSPARSE pisze do tego samego y i byl sprawdzany ostatni,
+    // a na CPU ma wrocic wynik naszego kernela, wiec liczymy y jeszcze raz
+    runSpmv(resultKernel, d);
     startGpuTimer(timer);
     copyToHost(d.y, rows, yGpu);
     float downloadMs = stopGpuTimer(timer);
     printf("  device -> host: y %.3f ms\n", downloadMs);
 
-    // maly wynik wypisujemy w calosci, np. dla data/example_A.mtx zeby sprawdzic go recznie
+    // maly wynik wypisujemy w calosci, np. dla data/example_A.csv zeby sprawdzic go recznie
     if (rows <= SMALL_SIZE)
     {
         printf("  y =");
@@ -387,7 +394,7 @@ static bool checkCusparseSpgemm(const CusparseSpgemm& s, const std::vector<float
     return compareResults(cDense, cCpu, absSum, TOLERANCE);
 }
 
-bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b, Format format)
+bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b, Format format, std::vector<float>& cGpu)
 {
     if (a.cols != b.rows)
     {
@@ -475,14 +482,14 @@ bool benchmarkSpmm(const CooMatrix& a, const CooMatrix& b, Format format)
         allOk = checkCusparseSpgemm(spgemm, cCpu, absSum) && allOk;
     }
 
-    // device -> host: wraca cale geste C
-    std::vector<float> cGpu;
+    // device -> host: wraca cale geste C, policzone przez ostatni sprawdzony nasz kernel
+    // (cuSPARSE ma wlasne tablice na rzadkie C, wiec go nie nadpisal)
     startGpuTimer(timer);
     copyToHost(d.c, cSize, cGpu);
     float downloadMs = stopGpuTimer(timer);
     printf("  device -> host: C %.3f ms\n", downloadMs);
 
-    // male C wypisujemy w calosci, np. data/example_A.mtx razy data/example_B.mtx
+    // male C wypisujemy w calosci, np. data/example_A.csv razy data/example_B.csv
     if (a.rows <= SMALL_SIZE && b.cols <= SMALL_SIZE)
     {
         for (int i = 0; i < a.rows; i++)

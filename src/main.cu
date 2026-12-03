@@ -4,12 +4,13 @@
 #include <vector>
 
 #include "benchmark.h"
+#include "file_io.h"
 #include "matrix_generator.h"
-#include "matrix_market_reader.h"
 #include "sparse_formats.h"
 
-// main: czyta linie polecen, przygotowuje dane 
-// i wola benchmarkSpmv / benchmarkSpmm, ktore robia reszte (patrz benchmark.h)
+// main: czyta linie polecen, przygotowuje dane (generuje albo wczytuje z plikow)
+// i wola benchmarkSpmv / benchmarkSpmm, ktore robia reszte (patrz benchmark.h),
+// a wynik danych z plikow zapisuje do pliku
 
 // projekt zaklada 4-bajtowe indeksy int i 4-bajtowe wartosci float (patrz dokumentacja)
 static_assert(sizeof(int) == 4 && sizeof(float) == 4, "expected 4-byte int and float");
@@ -23,22 +24,25 @@ static void printUsage()
     printf("Usage:\n"
            "  ./sparrow                                                    all tests\n"
            "  ./sparrow operation format matrix_type n m param p [paramB]  one run, generated matrices\n"
-           "  ./sparrow operation format file A_file [B_file]              one run, matrices from files\n"
+           "  ./sparrow spmv format file A_file x_file y_file              one run, y = A x from files\n"
+           "  ./sparrow spmm format file A_file B_file C_file              one run, C = A B from files\n"
            "\n"
-           "  operation    spmv (y = A x) or spmm (C = A B, A and B sparse, C dense)\n"
+           "  operation    spmv (y = A x) or spmm (C = A B, A and B sparse)\n"
            "  format       coo, csr, csc or all\n"
            "  matrix_type  random: param = density, 0 < param <= 1\n"
            "               banded: param = half-width k >= 0 (nonzeros where |i - j| <= k)\n"
            "  n m          A is n x m\n"
            "  p            spmm: B is m x p, of the same type as A; spmv: not used, give 0\n"
            "  paramB       spmm only, optional: param of B (without it B has the same param as A)\n"
-           "  file         Matrix Market files (coordinate, indices from 1), B_file only for spmm;\n"
-           "               spmv uses x = (1, 2, 3, ...)\n"
+           "  files        text, indices from 0, the result (y_file or C_file) is written in the same format:\n"
+           "                 matrix: first line 'rows, cols, nnz', then 'row, col, value' sorted by row and column\n"
+           "                 vector: first line 'size', then one element per line\n"
            "\n"
            "Examples:\n"
            "  ./sparrow spmv all banded 200000 200000 2 0\n"
            "  ./sparrow spmm csr random 100000 1000 0.01 1000 0.1\n"
-           "  ./sparrow spmm all file data/example_A.mtx data/example_B.mtx\n");
+           "  ./sparrow spmv all file data/example_A.csv data/example_x.csv y.csv\n"
+           "  ./sparrow spmm all file data/MC2.csv data/MR2.csv C.csv\n");
 }
 
 // losowa z gestoscia param albo pasmowa z polszerokoscia param
@@ -110,7 +114,8 @@ static bool runSpmv(bool banded, int n, int m, double param, Format format, unsi
 
     printMatrix("A", banded, param, a);
     printf("  generated A and x in %.1f ms\n", generateMs);
-    return benchmarkSpmv(a, x, format);
+    std::vector<float> y; // wynik GPU, przy danych generowanych nie jest zapisywany
+    return benchmarkSpmv(a, x, format, y);
 }
 
 // SpMM z wygenerowanymi A (n x m) i B (m x p): obie losowe albo obie pasmowe,
@@ -127,51 +132,80 @@ static bool runSpmm(bool banded, int n, int m, int p, double paramA, double para
     printMatrix("A", banded, paramA, a);
     printMatrix("B", banded, paramB, b);
     printf("  generated A and B in %.1f ms\n", generateMs);
-    return benchmarkSpmm(a, b, format);
+    std::vector<float> c; // wynik GPU, przy danych generowanych nie jest zapisywany
+    return benchmarkSpmm(a, b, format, c);
 }
 
-// macierze z plikow Matrix Market: jesli jest drugi plik (B) to SpMM,
-// a jesli nie ma (fileB == nullptr) to SpMV z x = (1, 2, 3, ...)
-static bool runFiles(Format format, const char* fileA, const char* fileB)
+// czyta macierz z pliku i wypisuje co wczytal i w jakim czasie
+static bool readMatrix(const char* name, const char* path, CooMatrix& matrix)
 {
-    if (fileB == nullptr)
+    double start = cpuTimeMs();
+    if (!readMatrixFile(path, matrix))
     {
-        printf("\nSpMV y = A x\n");
+        return false;
     }
-    else
-    {
-        printf("\nSpMM C = A B\n");
-    }
+    printf("  %s: %s, %d x %d: nnz = %d, read in %.1f ms\n",
+           name, path, matrix.rows, matrix.cols, matrix.nnz(), cpuTimeMs() - start);
+    return true;
+}
+
+// SpMV z plikow: A i x z plikow, wynik y z GPU zapisany do fileY
+// (runAll podaje fileY = nullptr, wtedy wynik nie jest zapisywany)
+static bool runSpmvFiles(Format format, const char* fileA, const char* fileX, const char* fileY)
+{
+    printf("\nSpMV y = A x\n");
 
     CooMatrix a;
+    if (!readMatrix("A", fileA, a))
+    {
+        return false;
+    }
+
+    std::vector<float> x;
     double start = cpuTimeMs();
-    if (!readMatrixMarket(fileA, a))
+    if (!readVectorFile(fileX, x))
     {
         return false;
     }
-    printf("  A: %s, %d x %d: nnz = %d, read in %.1f ms\n",
-           fileA, a.rows, a.cols, a.nnz(), cpuTimeMs() - start);
+    printf("  x: %s, %zu elements, read in %.1f ms\n", fileX, x.size(), cpuTimeMs() - start);
 
-    if (fileB == nullptr)
+    if (static_cast<int>(x.size()) != a.cols)
     {
-        // x = (1, 2, 3, ...) jest znane wiec maly wynik da sie sprawdzic recznie
-        std::vector<float> x(a.cols);
-        for (int j = 0; j < a.cols; j++)
+        printf("  Error: A has %d columns, so x must have %d elements\n", a.cols, a.cols);
+        return false;
+    }
+
+    std::vector<float> y;
+    bool allOk = benchmarkSpmv(a, x, format, y);
+
+    if (fileY != nullptr)
+    {
+        start = cpuTimeMs();
+        if (!writeVectorFile(fileY, y))
         {
-            x[j] = static_cast<float>(j + 1);
+            return false;
         }
-        printf("  x = (1, 2, ..., %d)\n", a.cols);
-        return benchmarkSpmv(a, x, format);
+        printf("  y written to %s in %.1f ms\n", fileY, cpuTimeMs() - start);
     }
+    return allOk;
+}
 
+// SpMM z plikow: A i B z plikow, wynik C z GPU zapisany do fileC jako COO
+// (runAll podaje fileC = nullptr, wtedy wynik nie jest zapisywany)
+static bool runSpmmFiles(Format format, const char* fileA, const char* fileB, const char* fileC)
+{
+    printf("\nSpMM C = A B\n");
+
+    CooMatrix a;
     CooMatrix b;
-    start = cpuTimeMs();
-    if (!readMatrixMarket(fileB, b))
+    if (!readMatrix("A", fileA, a))
     {
         return false;
     }
-    printf("  B: %s, %d x %d: nnz = %d, read in %.1f ms\n",
-           fileB, b.rows, b.cols, b.nnz(), cpuTimeMs() - start);
+    if (!readMatrix("B", fileB, b))
+    {
+        return false;
+    }
 
     if (b.rows != a.cols)
     {
@@ -183,7 +217,20 @@ static bool runFiles(Format format, const char* fileA, const char* fileB)
         printf("  Error: the dense C would have more than %.0f elements\n", MAX_C_ELEMENTS);
         return false;
     }
-    return benchmarkSpmm(a, b, format);
+
+    std::vector<float> c;
+    bool allOk = benchmarkSpmm(a, b, format, c);
+
+    if (fileC != nullptr)
+    {
+        double start = cpuTimeMs();
+        if (!writeMatrixFile(fileC, a.rows, b.cols, c))
+        {
+            return false;
+        }
+        printf("  C written to %s in %.1f ms\n", fileC, cpuTimeMs() - start);
+    }
+    return allOk;
 }
 
 // wszystkie testy: kazdy kernel i cuSPARSE, kazdy wynik sprawdzony z CPU
@@ -195,11 +242,15 @@ static bool runAll()
 
     bool allOk = true;
 
-    // 1. male przyklady z wynikami policzonymi recznie (w komentarzach plikow):
-    // y = (-11, 6, 9.5, 0, 18) i macierz C 5 x 3
-    printf("\n=== 1. Small examples, results computed by hand in the comments of data/example_*.mtx ===\n");
-    allOk = runFiles(FORMAT_ALL, "data/example_A.mtx", nullptr) && allOk;
-    allOk = runFiles(FORMAT_ALL, "data/example_A.mtx", "data/example_B.mtx") && allOk;
+    // 1. dane z plikow: male przyklady z wynikami policzonymi recznie (data/example_y.csv i example_C.csv)
+    // i przykladowe macierze (MC2 i MR2 w obie strony, RND1 i RND2)
+    printf("\n=== 1. Data from files: small examples (results by hand in data/example_y.csv and example_C.csv) "
+           "and the example matrices MC2, MR2, RND1, RND2 ===\n");
+    allOk = runSpmvFiles(FORMAT_ALL, "data/example_A.csv", "data/example_x.csv", nullptr) && allOk;
+    allOk = runSpmmFiles(FORMAT_ALL, "data/example_A.csv", "data/example_B.csv", nullptr) && allOk;
+    allOk = runSpmmFiles(FORMAT_ALL, "data/MC2.csv", "data/MR2.csv", nullptr) && allOk;
+    allOk = runSpmmFiles(FORMAT_ALL, "data/MR2.csv", "data/MC2.csv", nullptr) && allOk;
+    allOk = runSpmmFiles(FORMAT_ALL, "data/RND1.csv", "data/RND2.csv", nullptr) && allOk;
 
     // 2. SpMV, rozna gestosc: losowa 500000 x 500000, od 3 do 65 niezer na wiersz
     // (te same dlugosci wierszy co pasmowe nizej, wiec da sie je porownac)
@@ -302,22 +353,18 @@ int main(int argc, char** argv)
         return wrongCall("format must be coo, csr, csc or all");
     }
 
-    // ========== 3. macierze z plikow ==========
+    // ========== 3. dane z plikow ==========
     if (strcmp(argv[3], "file") == 0)
     {
+        if (argc != 7)
+        {
+            return wrongCall("file needs three files: A_file, x_file (spmv) or B_file (spmm), and the result file");
+        }
         if (spmm)
         {
-            if (argc != 6)
-            {
-                return wrongCall("spmm with files needs A_file and B_file");
-            }
-            return finish(runFiles(format, argv[4], argv[5]));
+            return finish(runSpmmFiles(format, argv[4], argv[5], argv[6]));
         }
-        if (argc != 5)
-        {
-            return wrongCall("spmv with a file needs only A_file");
-        }
-        return finish(runFiles(format, argv[4], nullptr));
+        return finish(runSpmvFiles(format, argv[4], argv[5], argv[6]));
     }
 
     // ========== 4. macierze generowane: typ, liczby, sprawdzenia, limity ==========
