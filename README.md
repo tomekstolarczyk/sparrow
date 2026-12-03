@@ -104,20 +104,42 @@ Bloki po 256 wątków. W COO i CSC y jest zerowane przed każdym uruchomieniem, 
 
 ## 4. Kernele SpMM (A i B rzadkie, C gęste)
 
-Idea: wiersz i macierzy C to suma wierszy macierzy B ważonych niezerami wiersza i macierzy A,
-C[i][:] = Σ_k a_ik · B[k][:]. Dla każdego niezera a_ik bierzemy cały rzadki wiersz k macierzy B i dodajemy go
-do wiersza i macierzy C. Tak samo liczy wersja CPU.
+Idea (algorytm Gustavsona): wiersz i macierzy C to suma wierszy macierzy B ważonych niezerami wiersza i
+macierzy A, C[i][:] = Σ_k a_ik · B[k][:]. To SpMV, w którym zamiast jednej liczby x[k] jest cały rzadki
+wiersz k macierzy B. Tak samo liczy wersja CPU, trzema pętlami:
 
-Podział pracy jest taki jak w SpMV, ale jedna jednostka (niezero albo wiersz) niesie teraz cały wiersz B, czyli
-często dziesiątki elementów. Dlatego tam, gdzie w SpMV był jeden wątek, w SpMM pracuje warp, a jego 32 wątki
-dzielą się tym wierszem.
+```
+for i in wiersze A:                       // pętla 1
+    for a_ik in wiersz i macierzy A:      // pętla 2
+        for b_kj in wiersz k macierzy B:  // pętla 3
+            C[i][j] += a_ik · b_kj
+```
 
-| wariant | podział pracy | plus | minus |
-|---|---|---|---|
-| COO | warp na niezero a_ik; wiersz k w B szukany binarnie (COO nie ma `row_ptr`), wątki dzielą go i robią `atomicAdd` do C | równy podział pracy | `atomicAdd` i wyszukiwanie w B |
-| CSR scalar | wątek na wiersz i, pętle z CPU | prosty, bez `atomicAdd` | jeden wątek sam przechodzi wszystkie wiersze B: brak coalescingu, przy długich wierszach B bardzo wolny |
-| CSR vector | warp na wiersz i; dla każdego a_ik wątki dzielą wiersz k macierzy B i dodają do C bez `atomicAdd` (wiersz i pisze tylko ten warp) | odczyty łączone, bez `atomicAdd` | krótkie wiersze B zostawiają wątki bez pracy |
-| CSC | warp na niezero b_kj; wątki dzielą kolumnę k macierzy A i robią `atomicAdd` do C | lustro COO, równy podział pracy | zapisy rozrzucone po wielu wierszach C i `atomicAdd` |
+Każdy kernel rozdaje te pętle inaczej. Jednostka, która niesie cały wiersz B (albo całą kolumnę A), dostaje
+warp, a jego 32 wątki dzielą się tym wierszem tak jak w CSR vector w SpMV (wątek l bierze elementy l, l+32,
+l+64, ...). Nazwy scalar i vector znaczą to samo co w SpMV: wiersz wyniku należy do jednego wątku albo do
+jednego warpu.
+
+| wariant | kto co dostaje | co dzielą wątki warpu | plus | minus |
+|---|---|---|---|---|
+| COO | warp na niezero a_ik | wiersz k macierzy B, szukany binarnie (COO nie ma `row_ptr`) | równy podział pracy, najwięcej warpów | `atomicAdd` do C (wiersz i współdzielą warpy wszystkich a_ik z tego wiersza) i wyszukiwanie w B |
+| CSR scalar | wątek na wiersz i; pętle 2 i 3 po kolei, jak na CPU | nic | prosty, bez `atomicAdd` | jeden wątek sam liczy cały wiersz C: brak coalescingu, mało wątków, przy długich wierszach B bardzo wolny |
+| CSR vector | warp na wiersz i macierzy A (i zarazem C); niezera a_ik tego wiersza cały warp przerabia po kolei | wiersz k macierzy B dla bieżącego a_ik | odczyty łączone, bez `atomicAdd` (wiersz i pisze tylko ten warp) | krótkie wiersze B zostawiają wątki bez pracy; a_ik po kolei |
+| CSC | warp na niezero b_kj; liczymy kolumnami, C[:,j] = Σ_k b_kj · A[:,k]; kolumna j szukana binarnie w `col_ptr` | kolumna k macierzy A | lustro COO (role A i B zamienione), równy podział pracy | `atomicAdd` i zapisy w dół kolumny C, rozrzucone po wielu wierszach |
+
+CSR vector jednym warpem, dla wiersza i:
+
+```
+a_i0  →  32 wątki dzielą wiersz 0 macierzy B  →  dopisują do wiersza i macierzy C
+__syncwarp()
+a_i3  →  32 wątki dzielą wiersz 3 macierzy B  →  dopisują do wiersza i macierzy C
+__syncwarp()
+...
+```
+
+W obrębie jednego a_ik wątki piszą w różne kolumny C (wiersz B ma różne kolumny), więc nie kolidują. Następne
+a_ik może jednak kazać innemu wątkowi pisać w tę samą komórkę, dlatego `__syncwarp()` czeka, aż cały warp
+skończy poprzednie.
 
 ---
 
@@ -126,9 +148,10 @@ dzielą się tym wierszem.
 Dokumentacja wstępna: [docs/preliminary-documentation.pdf](docs/preliminary-documentation.pdf).
 
 - Druga macierz jest rzadka, więc SpMM jest napisane od nowa: zamiast bloków 32 × 8 z gęstą B
-  są 4 warianty z warpem opisane w punkcie 4.
+  są 4 warianty opisane w punkcie 4.
 - Wynik C jest gęsty, bo iloczyn rzadkich macierzy szybko się zagęszcza (zmierzone: A 1% × B 10% daje C
-  wypełnione w 63%), a gęste C liczy się w jednym przebiegu.
+  wypełnione w 63%; wiersz C to suma ok. 10 losowych wierszy B, więc kolumna zostaje pusta z
+  prawdopodobieństwem 0,9¹⁰ ≈ 35%), a gęste C liczy się w jednym przebiegu.
 - cuSPARSE w SpMM to funkcja SpGEMM, która daje rzadkie C, bo `cusparseSpMM` z dokumentacji wymaga gęstej B.
 - GFLOP/s w SpMM liczone są z liczby iloczynów a_ik·b_kj, a nie z 2·nnz·p (tamten wzór był dla gęstej B).
 - Dane można wczytać z pliku w formacie Matrix Market.
@@ -144,53 +167,56 @@ CUDA 12.6, gpunode3). CPU: na każdej maszynie jeden wątek (wersja sekwencyjna)
 z `./sparrow` bez argumentów, wszystkie wyniki przeszły sprawdzenie z CPU.
 
 > **Uwaga do porównania z cuSPARSE.** To, że w części przypadków jesteśmy szybsi, nie znaczy, że pokonaliśmy
-> bibliotekę. W SpMM cuSPARSE liczy trudniejsze zadanie (rzadki wynik o nieznanym z góry rozmiarze). Nasze
-> macierze są regularne, a w SpMV wszyscy dochodzimy do tego samego sufitu przepustowości pamięci. Siła
-> biblioteki to odporność na trudne przypadki: w osobnym eksperymencie (10 wierszy po 100 000 niezer, reszta
-> po 3) cuSPARSE był 5× szybszy od naszego najlepszego kernela.
+> bibliotekę. Nasze macierze są regularne (wszystkie wiersze mają podobną liczbę niezer), czyli to łatwy
+> przypadek, w którym proste kernele działają dobrze, a w SpMV wszyscy dochodzimy do tego samego sufitu
+> przepustowości pamięci. Na macierzach nieregularnych, z kilkoma bardzo długimi wierszami, różnica byłaby
+> najpewniej wyraźna na korzyść biblioteki: u nas taki wiersz liczy jeden warp (w CSR scalar jeden wątek),
+> a cuSPARSE dzieli pracę według liczby niezer. W SpMM naszą przewagę daje gęste C: cuSPARSE liczy trudniejsze
+> zadanie (rzadki wynik o nieznanym z góry rozmiarze).
 
 > W README są tylko czasy. Pełne wyniki każdego wariantu (czas, GFLOP/s, GB/s, % peak, przyspieszenie
 > względem CPU i czasy wszystkich etapów) program wypisuje sam po uruchomieniu `./sparrow`.
 
-Czasy jednego uruchomienia w ms, w każdej komórce **RTX 5070 / T4**. Dla orientacji: najlepsze warianty
-wykorzystują na RTX 80-90% przepustowości teoretycznej (przy pasmie k = 32: nasz CSR vector 83%, cuSPARSE 92%),
+Czasy jednego uruchomienia w ms, w każdej komórce **RTX 5070 / T4**. Pogrubiony jest najkrótszy czas w wierszu,
+osobno dla każdej karty. Dla orientacji: najlepsze warianty wykorzystują na RTX 60-90% przepustowości
+teoretycznej (losowa, 65 niezer / wiersz: nasz CSR vector 62%; pasmo k = 32: nasz CSR vector 83%, cuSPARSE 92%),
 na T4 ok. 65-80%.
 
 SpMV, różna gęstość: A losowa 500 000 × 500 000
 
 | niezer / wiersz | CPU (mój / gpunode3) | COO | CSR scalar | CSR vector | CSC | cuSPARSE CSR |
 |---|---|---|---|---|---|---|
-| 3 | 3,2 / 10,4 | 0,037 / 0,214 | 0,034 / 0,164 | 0,161 / 1,033 | 0,036 / 0,162 | 0,056 / 0,165 |
-| 9 | 4,7 / 20,7 | 0,139 / 0,387 | 0,110 / 0,332 | 0,180 / 0,699 | 0,109 / 0,535 | 0,147 / 0,348 |
-| 17 | 6,7 / 38,5 | 0,412 / 1,560 | 0,246 / 0,972 | 0,282 / 0,807 | 0,216 / 2,034 | 0,276 / 0,632 |
-| 33 | 10,7 / 68,8 | 1,213 / 3,151 | 0,536 / 2,363 | 0,413 / 1,232 | 0,479 / 6,516 | 0,522 / 1,240 |
-| 65 | 18,6 / 132,7 | 3,105 / 6,633 | 0,986 / 5,253 | 0,637 / 2,075 | 0,908 / 17,503 | 0,937 / 2,340 |
+| 3 | 3,2 / 10,4 | 0,037 / 0,214 | **0,034** / 0,164 | 0,161 / 1,033 | 0,036 / **0,162** | 0,056 / 0,165 |
+| 9 | 4,7 / 20,7 | 0,139 / 0,387 | 0,110 / **0,332** | 0,180 / 0,699 | **0,109** / 0,535 | 0,147 / 0,348 |
+| 17 | 6,7 / 38,5 | 0,412 / 1,560 | 0,246 / 0,972 | 0,282 / 0,807 | **0,216** / 2,034 | 0,276 / **0,632** |
+| 33 | 10,7 / 68,8 | 1,213 / 3,151 | 0,536 / 2,363 | **0,413** / **1,232** | 0,479 / 6,516 | 0,522 / 1,240 |
+| 65 | 18,6 / 132,7 | 3,105 / 6,633 | 0,986 / 5,253 | **0,637** / **2,075** | 0,908 / 17,503 | 0,937 / 2,340 |
 
 SpMV, różne pasmo: A pasmowa 500 000 × 500 000, półszerokość pasma k (te same długości wierszy co wyżej)
 
 | k (niezer / wiersz) | CPU (mój / gpunode3) | COO | CSR scalar | CSR vector | CSC | cuSPARSE CSR |
 |---|---|---|---|---|---|---|
-| 1 (3) | 0,6 / 3,3 | 0,014 / 0,101 | 0,010 / 0,073 | 0,165 / 0,564 | 0,010 / 0,085 | 0,019 / 0,104 |
-| 4 (9) | 1,6 / 8,7 | 0,103 / 0,270 | 0,017 / 0,169 | 0,170 / 0,611 | 0,027 / 0,194 | 0,069 / 0,212 |
-| 8 (17) | 3,2 / 13,0 | 0,279 / 0,711 | 0,123 / 0,382 | 0,286 / 0,644 | 0,126 / 0,522 | 0,125 / 0,357 |
-| 16 (33) | 5,2 / 22,9 | 0,788 / 2,000 | 0,238 / 1,306 | 0,343 / 0,825 | 0,251 / 3,687 | 0,227 / 0,635 |
-| 32 (65) | 11,0 / 40,8 | 2,328 / 5,517 | 0,594 / 3,136 | 0,478 / 1,258 | 0,685 / 8,692 | 0,428 / 1,166 |
+| 1 (3) | 0,6 / 3,3 | 0,014 / 0,101 | **0,010** / **0,073** | 0,165 / 0,564 | **0,010** / 0,085 | 0,019 / 0,104 |
+| 4 (9) | 1,6 / 8,7 | 0,103 / 0,270 | **0,017** / **0,169** | 0,170 / 0,611 | 0,027 / 0,194 | 0,069 / 0,212 |
+| 8 (17) | 3,2 / 13,0 | 0,279 / 0,711 | **0,123** / 0,382 | 0,286 / 0,644 | 0,126 / 0,522 | 0,125 / **0,357** |
+| 16 (33) | 5,2 / 22,9 | 0,788 / 2,000 | 0,238 / 1,306 | 0,343 / 0,825 | 0,251 / 3,687 | **0,227** / **0,635** |
+| 32 (65) | 11,0 / 40,8 | 2,328 / 5,517 | 0,594 / 3,136 | 0,478 / 1,258 | 0,685 / 8,692 | **0,428** / **1,166** |
 
 SpMM, różna gęstość B: A 100 000 × 1000 (1M niezer) × B 1000 × 1000
 
 | B: niezer / wiersz (wypełnienie C) | CPU (mój / gpunode3) | COO | CSR scalar | CSR vector | CSC | cuSPARSE (rzadkie C) |
 |---|---|---|---|---|---|---|
-| 1 (1%) | 30 / 76 | 1,51 / 4,11 | 1,06 / 3,21 | 1,03 / 2,77 | 1,07 / 3,04 | 0,23 / 0,73 |
-| 10 (10%) | 46 / 130 | 1,79 / 5,15 | 4,46 / 15,25 | 1,68 / 7,86 | 3,43 / 16,09 | 2,09 / 3,26 |
-| 100 (63%) | 76 / 263 | 3,01 / 9,29 | 20,65 / 103,6 | 2,50 / 28,86 | 5,57 / 115,0 | 32,67 / 75,9 |
+| 1 (1%) | 30 / 76 | 1,51 / 4,11 | 1,06 / 3,21 | 1,03 / 2,77 | 1,07 / 3,04 | **0,23** / **0,73** |
+| 10 (10%) | 46 / 130 | 1,79 / 5,15 | 4,46 / 15,25 | **1,68** / 7,86 | 3,43 / 16,09 | 2,09 / **3,26** |
+| 100 (63%) | 76 / 263 | 3,01 / **9,29** | 20,65 / 103,6 | **2,50** / 28,86 | 5,57 / 115,0 | 32,67 / 75,9 |
 
 SpMM, różne pasmo: A i B pasmowe 10 000 × 10 000
 
 | k (wypełnienie C) | CPU (mój / gpunode3) | COO | CSR scalar | CSR vector | CSC | cuSPARSE (rzadkie C) |
 |---|---|---|---|---|---|---|
-| 1 (0,05%) | 22 / 57 | 0,76 / 1,90 | 0,69 / 1,76 | 0,67 / 1,78 | 0,71 / 1,85 | 0,15 / 0,33 |
-| 8 (0,3%) | 24 / 66 | 1,05 / 2,77 | 0,78 / 2,21 | 0,71 / 1,88 | 0,95 / 2,26 | 0,32 / 0,63 |
-| 32 (1,3%) | 38 / 109 | 1,84 / 4,49 | 2,36 / 14,04 | 0,95 / 2,35 | 2,55 / 4,84 | 4,54 / 9,87 |
+| 1 (0,05%) | 22 / 57 | 0,76 / 1,90 | 0,69 / 1,76 | 0,67 / 1,78 | 0,71 / 1,85 | **0,15** / **0,33** |
+| 8 (0,3%) | 24 / 66 | 1,05 / 2,77 | 0,78 / 2,21 | 0,71 / 1,88 | 0,95 / 2,26 | **0,32** / **0,63** |
+| 32 (1,3%) | 38 / 109 | 1,84 / 4,49 | 2,36 / 14,04 | **0,95** / **2,35** | 2,55 / 4,84 | 4,54 / 9,87 |
 
 Najważniejsze obserwacje:
 
@@ -198,21 +224,39 @@ Najważniejsze obserwacje:
    jest jednowątkowa. Za to kopiowanie trwa dłużej niż liczenie: wysłanie A na GPU to ok. 20-30 czasów SpMV,
    a pobranie gęstego C (400 MB) to 180-280 ms przy kernelu rzędu milisekund. GPU opłaca się, gdy dane zostają
    na karcie na wiele operacji.
-2. Krótkie wiersze: najlepszy CSR scalar, długie: CSR vector. Granica leży w okolicy rozmiaru warpu
-   (kilkanaście-kilkadziesiąt niezer na wiersz). Przy 3 niezerach CSR vector jest 5× wolniejszy, bo 29 z 32
-   wątków nie ma pracy. To ten sam wniosek, który Bell i Garland pokazali w 2009 roku.
-3. `atomicAdd` kosztuje: COO jest najwolniejszy przy długich wierszach (wiele wątków dodaje do tego samego y[i]),
-   a CSC na T4 jest najwolniejszy ze wszystkich (17,5 ms przy 2,1 ms CSR vector). Ciekawe, że na RTX CSC jest
-   na równi z CSR scalar. Nie wiemy dokładnie dlaczego; możliwe, że `atomicAdd` na y (2 MB, cały w L2) są na
-   nowszej karcie po prostu tanie.
-4. Macierz pasmowa jest ok. 1,5-1,7× szybsza od losowej przy tej samej liczbie niezer: sąsiednie wiersze czytają
-   prawie te same elementy x, więc trafiają w cache. Przy bardzo wąskim pasmie cała macierz mieści się w 48 MB L2
-   karty RTX i program pokazuje ponad 100% przepustowości teoretycznej (czyta z cache, nie z pamięci).
-5. SpMM: cuSPARSE wygrywa, gdy C jest prawie puste, my - gdy C się zapełnia (przy B 100 / wiersz jesteśmy
-   13× szybsi na RTX). Nasze kernele mają podłogę ok. 0,7 ms na RTX: tyle trwa wyzerowanie i zapis gęstego C.
-6. Najlepszy kernel zależy od karty: w SpMM na RTX wygrywa CSR vector, a na T4 COO (przy B 100 / wiersz 3×
-   szybszy od CSR vector). Tego też nie umiemy w pełni wyjaśnić. T4 jest w SpMV ok. 2,5-3,5× wolniejsza od RTX,
-   czyli mniej więcej o stosunek przepustowości pamięci (672 / 320 GB/s, ok. 2×).
+2. Z naszych kerneli przy krótkich wierszach najlepsze są te z wątkiem na wiersz albo kolumnę (CSR scalar,
+   a na RTX równie dobry CSC, patrz punkt 3), przy długich CSR vector. Granica leży w okolicy rozmiaru warpu
+   (kilkanaście-kilkadziesiąt niezer na wiersz), na T4 wcześniej niż na RTX: niełączone odczyty CSR scalar ratuje
+   cache, a T4 ma go 12× mniej. Przy 3 niezerach CSR vector jest 5× wolniejszy, bo 29 z 32 wątków nie ma pracy.
+   To ten sam wniosek, który Bell i Garland pokazali w 2009 roku.
+3. `atomicAdd` kosztuje, a ile, zależy od tego, jak są rozłożone. COO jest najwolniejszy przy długich wierszach
+   na RTX (wszystkie wątki warpu dodają do tego samego y[i]). CSC na T4 jest najwolniejszy ze wszystkich (17,5 ms
+   przy 2,1 ms CSR vector): ma niełączone odczyty jak CSR scalar i `atomicAdd` rozrzucone po całym y. Na RTX
+   CSC jest na równi z CSR scalar. Najpewniej to zasługa L2: na RTX x i y (po 2 MB) wygodnie mieszczą się
+   w 48 MB, więc i odczyty, i `atomicAdd` trafiają w cache; na T4 x i y razem zajmują cały 4 MB L2, a przez cache
+   przechodzi jeszcze strumień `col` i `val`.
+4. Macierz pasmowa jest szybsza od losowej przy tej samej liczbie niezer: przy dłuższych wierszach (17-65 niezer)
+   zwykle 1,3-2×, bo sąsiednie wiersze czytają prawie te same elementy x, więc trafiają w cache. Przy bardzo
+   wąskim pasmie różnica sięga kilku razy: cała macierz mieści się w 48 MB L2 karty RTX i program pokazuje ponad
+   100% przepustowości teoretycznej (czyta z cache, nie z pamięci). Wyjątkiem jest CSR vector przy krótkich
+   wierszach: trwa tyle samo co dla losowej, bo nie czeka na pamięć, tylko na własny narzut (puste wątki, redukcja).
+5. SpMM: cuSPARSE wygrywa, gdy iloczynów jest mało, my - gdy jest ich dużo (przy B 100 / wiersz jesteśmy 13×
+   szybsi na RTX). Nasze kernele mają stałą podłogę ok. 0,7 ms na RTX (wyzerowanie i zapis 400 MB gęstego C),
+   ale każdy iloczyn jest tani, bo jego miejsce w C znamy od razu. cuSPARSE nie ma podłogi, ale każdy iloczyn
+   musi scalić z rzadkim wierszem wyniku, więc jego czas rośnie szybciej. Dlatego przegrywa nawet przy prawie
+   pustym C, jeśli iloczynów jest dużo (pasmo k = 32: C wypełnione w 1,3%, a cuSPARSE 4,5 ms przy naszych 0,95 ms).
+6. Najlepszy z naszych kerneli SpMM zależy od karty: na RTX zawsze CSR vector, a na T4 przy losowej B z 10 i 100
+   niezerami w wierszu COO (przy 100: 3× szybszy od CSR vector). Najpewniej to znowu L2. CSR vector robi zwykłe
+   `+=`, więc najpierw czyta C i czeka na dane; `atomicAdd` w COO, którego wyniku nie używamy, idzie do pamięci
+   bez czekania. Czekanie jest tanie tylko wtedy, gdy wiersze C, do których piszą aktywne warpy, są w cache.
+   Przy losowej B warp dotyka prawie całego wiersza C (4 KB), a na T4 naraz pracuje ok. 1280 warpów, czyli
+   ok. 5 MB, więcej niż 4 MB L2. Przy pasmowej B warp dotyka tylko wąskiego okna, a przy B z 1 niezerem tylko
+   kilku komórek; wtedy wszystko mieści się w L2 i na T4 CSR vector też jest najlepszy z naszych (przy k = 1
+   na równi z CSR scalar), tak jak przewiduje to wyjaśnienie. Na RTX (48 MB L2) mieści się zawsze. Nie
+   sprawdzaliśmy tego profilerem.
+7. T4 jest 2-3,5× wolniejsza od RTX w kernelach z odczytami łączonymi (CSR vector przy długich wierszach, COO,
+   cuSPARSE), czyli trochę więcej niż stosunek przepustowości pamięci (672 / 320 GB/s, ok. 2,1×), a w kernelach
+   z rozrzuconym dostępem (CSR scalar, CSC) 4-19×. Te drugie żyją z cache, a L2 na T4 jest 12× mniejszy.
 
 ---
 
@@ -323,15 +367,17 @@ przechodzą na RTX 5070 i na T4. `compute-sanitizer` nie pokazuje błędów pami
 
 Wydajność: nasze kernele to wersje podstawowe, a nie optymalne. SpMV jest zrobione według pracy Bella i Garlanda,
 a SpMM to ta sama logika przeniesiona na rzadką macierz B. Najlepsze warianty wykorzystują 60-85% przepustowości
-pamięci, cuSPARSE ok. 90%. Słabe strony są znane: COO robi `atomicAdd` na każde niezero, CSR vector marnuje
-wątki przy krótkich wierszach, a macierze nieregularne, z kilkoma bardzo długimi wierszami, wyraźnie lepiej
-obsługuje cuSPARSE. Próbę dorównania cuSPARSE zostawiamy na później :)
+pamięci, cuSPARSE do ok. 90%. Słabe strony są znane: COO robi `atomicAdd` na każde niezero, CSR vector marnuje
+wątki przy krótkich wierszach, a macierze nieregularne, z kilkoma bardzo długimi wierszami, najpewniej znacznie
+lepiej obsłużyłby cuSPARSE. W SpMM CSR scalar to celowo wersja naiwna (pętle z CPU), a naturalnym następnym
+krokiem po CSR vector byłby blok na wiersz: warpy dzielą wiersz A, wątki wiersz B, a wiersz C jest składany
+w pamięci współdzielonej. Próbę dorównania cuSPARSE zostawiamy na później :)
 
 Czemu cuSPARSE nie jest od nas dużo szybszy: SpMV jest ograniczone przepustowością pamięci, więc wszyscy
 dochodzimy do tej samej ściany i różnica może wynieść najwyżej kilkadziesiąt procent. Nasze macierze są regularne
 (podobne długości wierszy), czyli to łatwy przypadek, w którym proste kernele działają dobrze. Przy bardzo
 krótkich wierszach ogólny algorytm biblioteki ma nawet większy narzut niż nasz CSR scalar. W SpMM wygrywamy tylko
-wtedy, gdy C jest gęste, bo cuSPARSE liczy trudniejsze zadanie (rzadki wynik); gdy C jest prawie puste, cuSPARSE
+wtedy, gdy iloczynów jest dużo, bo cuSPARSE liczy trudniejsze zadanie (rzadki wynik); gdy jest ich mało, cuSPARSE
 jest kilka razy szybszy.
 
 ---
