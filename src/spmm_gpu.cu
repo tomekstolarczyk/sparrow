@@ -38,9 +38,10 @@ __global__ void cooSpmmKernel(int nnzA, int nnzB, int p,
                               const float* __restrict__ bVal,
                               float* __restrict__ c)
 {
-    int thread = blockIdx.x * blockDim.x + threadIdx.x;
-    int e = thread / WARP_SIZE;    // globalny numer warpu = pozycja jego niezera w A
-    int lane = thread % WARP_SIZE; // numer watku w warpie (0..31)
+    // globalny numer warpu = pozycja jego niezera w A, liczony z numeru bloku i numeru warpu w bloku
+    // (globalny numer watku jest 32 razy wiekszy i przy ponad 67M niezer nie miescilby sie w int)
+    int e = blockIdx.x * (blockDim.x / WARP_SIZE) + threadIdx.x / WARP_SIZE;
+    int lane = threadIdx.x % WARP_SIZE; // numer watku w warpie (0..31)
 
     if (e < nnzA)
     {
@@ -140,9 +141,9 @@ __global__ void csrVectorSpmmKernel(int rows, int p,
                                     const float* __restrict__ bVal,
                                     float* __restrict__ c)
 {
-    int thread = blockIdx.x * blockDim.x + threadIdx.x;
-    int i = thread / WARP_SIZE;    // globalny numer warpu = numer jego wiersza
-    int lane = thread % WARP_SIZE; // numer watku w warpie (0..31)
+    // globalny numer warpu = numer jego wiersza (liczony jak w COO wyzej)
+    int i = blockIdx.x * (blockDim.x / WARP_SIZE) + threadIdx.x / WARP_SIZE;
+    int lane = threadIdx.x % WARP_SIZE; // numer watku w warpie (0..31)
 
     if (i < rows)
     {
@@ -193,9 +194,9 @@ __global__ void cscSpmmKernel(int nnzB, int p,
                               const float* __restrict__ bVal,
                               float* __restrict__ c)
 {
-    int thread = blockIdx.x * blockDim.x + threadIdx.x;
-    int e = thread / WARP_SIZE;    // globalny numer warpu = pozycja jego niezera w B
-    int lane = thread % WARP_SIZE; // numer watku w warpie (0..31)
+    // globalny numer warpu = pozycja jego niezera w B (liczony jak w COO wyzej)
+    int e = blockIdx.x * (blockDim.x / WARP_SIZE) + threadIdx.x / WARP_SIZE;
+    int lane = threadIdx.x % WARP_SIZE; // numer watku w warpie (0..31)
 
     if (e < nnzB)
     {

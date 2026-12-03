@@ -80,9 +80,10 @@ __global__ void csrVectorKernel(int rows,
                                 const float* __restrict__ x,
                                 float* __restrict__ y)
 {
-    int thread = blockIdx.x * blockDim.x + threadIdx.x;
-    int i = thread / WARP_SIZE;    // globalny numer warpu = numer jego wiersza
-    int lane = thread % WARP_SIZE; // numer watku w warpie (0..31)
+    // globalny numer warpu = numer jego wiersza, liczony z numeru bloku i numeru warpu w bloku
+    // (globalny numer watku jest 32 razy wiekszy i przy ponad 67M wierszy nie miescilby sie w int)
+    int i = blockIdx.x * (blockDim.x / WARP_SIZE) + threadIdx.x / WARP_SIZE;
+    int lane = threadIdx.x % WARP_SIZE; // numer watku w warpie (0..31)
 
     if (i < rows)
     {
