@@ -85,7 +85,8 @@ sparrow/
 ├── README.md
 ├── data/        example_A, x, B.csv - mały przykład, example_y, C.csv - jego wyniki policzone ręcznie,
 │                MC2, MR2, RND1, RND2.csv - macierze testowe
-├── docs/        dokumentacja_wstepna.pdf - dokumentacja wstępna
+├── docs/        dokumentacja_wstepna.pdf - dokumentacja wstępna,
+│                dokumentacja_finalna.pdf - ten dokument w PDF
 ├── results/     rtx5070.txt, t4.txt - pełne wypisy ./sparrow na obu kartach
 └── src/
 ```
