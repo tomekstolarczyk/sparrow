@@ -2,7 +2,7 @@
 
 #include <cusparse.h>
 
-#include "gpu_transfer.h"
+#include "cpu_gpu_transfer.h"
 
 // y = A x biblioteka cuSPARSE, do porownania z naszymi kernelami
 

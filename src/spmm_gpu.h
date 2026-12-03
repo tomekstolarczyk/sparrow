@@ -1,6 +1,6 @@
 #pragma once
 
-#include "gpu_transfer.h"
+#include "cpu_gpu_transfer.h"
 
 // C = A B na GPU, A i B rzadkie w tym samym formacie, C geste i zapisane wierszami
 // (C[i][j] lezy w c[i * B.cols + j])

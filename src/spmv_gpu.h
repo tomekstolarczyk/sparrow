@@ -1,6 +1,6 @@
 #pragma once
 
-#include "gpu_transfer.h"
+#include "cpu_gpu_transfer.h"
 
 // y = A x na GPU
 

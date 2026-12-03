@@ -2,7 +2,7 @@
 
 #include <cusparse.h>
 
-#include "gpu_transfer.h"
+#include "cpu_gpu_transfer.h"
 
 // C = A B biblioteka cuSPARSE (SpGEMM czyli rzadka razy rzadka), do porownania z naszym SpMM
 // uwaga: C z cuSPARSE jest rzadkie (CSR), nasze jest geste

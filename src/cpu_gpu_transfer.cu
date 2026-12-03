@@ -1,4 +1,4 @@
-#include "gpu_transfer.h"
+#include "cpu_gpu_transfer.h"
 
 #include "gpu_resources.h"
 
