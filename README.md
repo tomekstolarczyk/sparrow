@@ -1,187 +1,195 @@
 # sparrow 🐦
 
-Mnożenie macierzy rzadkiej przez wektor (SpMV, y = A·x) i przez drugą macierz rzadką (SpMM, C = A·B)
-na GPU w CUDA, w formatach COO, CSR i CSC. Każdy wynik jest sprawdzany z wersją na CPU, mierzony
-i porównany z biblioteką NVIDII cuSPARSE.
+Sparse matrix–vector multiplication (SpMV, y = A·x) and sparse matrix–sparse matrix multiplication (SpMM, C = A·B)
+on the GPU in CUDA, in the COO, CSR and CSC formats. Every result is checked against a CPU version, timed
+and compared with NVIDIA's cuSPARSE library.
+
+*Polish version: [README.pl.md](docs/README.pl.md).*
 
 1. [Problem](#1-problem)
-2. [Co jest inaczej niż w dokumentacji wstępnej](#2-co-jest-inaczej-niż-w-dokumentacji-wstępnej)
-3. [Struktura projektu](#3-struktura-projektu)
-4. [Instrukcja użytkownika](#4-instrukcja-użytkownika)
-5. [Formaty](#5-formaty)
-6. [Kernele SpMV](#6-kernele-spmv)
-7. [Kernele SpMM](#7-kernele-spmm)
-8. [Testy na plikach z data/](#8-testy-na-plikach-z-data)
-9. [Testy na danych generowanych](#9-testy-na-danych-generowanych)
-10. [Podsumowanie](#10-podsumowanie)
-11. [Źródła](#11-źródła)
+2. [Changes from the preliminary design](#2-changes-from-the-preliminary-design)
+3. [Project structure](#3-project-structure)
+4. [User guide](#4-user-guide)
+5. [Formats](#5-formats)
+6. [SpMV kernels](#6-spmv-kernels)
+7. [SpMM kernels](#7-spmm-kernels)
+8. [Tests on the files in data/](#8-tests-on-the-files-in-data)
+9. [Tests on generated data](#9-tests-on-generated-data)
+10. [Summary](#10-summary)
+11. [References](#11-references)
 
 ---
 
 ## 1. Problem
 
-W SpMV na jedno niezero przypadają 2 działania i 12 B odczytu (wartość, indeks kolumny, element x). O czasie
-decyduje więc pamięć, a nie obliczenia (*memory-bound*):
+In SpMV, each nonzero costs 2 operations and 12 B of reads (value, column index, element of x). Run time
+is therefore decided by memory, not by compute (*memory-bound*):
 
-> czas ≈ ile bajtów naprawdę przenosimy / jak sprawnie wykorzystujemy przepustowość
+> time ≈ how many bytes we actually move / how efficiently we use the bandwidth
 
-W macierzy gęstej adresy wynikają z kodu (`i * n + j`), w rzadkiej z danych (`x[col[e]]`) i stąd cała trudność.
+In a dense matrix the addresses follow from the code (`i * n + j`); in a sparse one they follow from the data
+(`x[col[e]]`), and that is where all the difficulty comes from.
 
-**Ile bajtów:**
-- **rozmiar formatu:** COO to 12 B na niezero, CSR i CSC 8 B, bo zamiast tablicy `row` jest krótkie `row_ptr`;
-- **cache:** element x, który leży już w L2, nie idzie z pamięci drugi raz. Stąd macierze pasmowe są szybsze
-  od losowych i stąd „ponad 100%” przepustowości, gdy cała macierz mieści się w L2.
+**How many bytes:**
+- **format size:** COO takes 12 B per nonzero, CSR and CSC take 8 B, because the `row` array is replaced by the
+  short `row_ptr`;
+- **cache:** an element of x that is already in L2 does not come from memory a second time. This is why banded
+  matrices are faster than random ones, and why bandwidth goes "above 100%" when the whole matrix fits in L2.
 
-**Jak sprawnie:**
-- **odczyty łączone (coalescing):** pamięć oddaje dane kawałkami po 32 B, więc warp czytający sąsiednie adresy
-  wykorzystuje cały kawałek, a czytający porozrzucane marnuje większość;
-- **podział pracy:** wątki bez pracy nie pytają pamięci, a warp czeka na wątek z najdłuższym wierszem;
-- **`atomicAdd`:** dodawania do tego samego y[i] idą po kolei.
+**How efficiently:**
+- **coalesced reads:** memory serves data in 32 B chunks, so a warp reading neighbouring addresses uses the whole
+  chunk, while a warp reading scattered addresses wastes most of it;
+- **work distribution:** threads without work do not ask memory for anything, and a warp waits for the thread
+  with the longest row;
+- **`atomicAdd`:** additions to the same y[i] happen one after another.
 
-Czas kernela mierzymy przez `cudaEvent` (średnia ze 100 uruchomień SpMV i 20 SpMM, po rozgrzewce).
-% przepustowości teoretycznej (*% peak*) = najkrótszy możliwy czas (najmniejsza liczba bajtów / przepustowość
-karty) / zmierzony czas.
+Kernel time is measured with `cudaEvent` (average of 100 SpMV runs and 20 SpMM runs, after a warm-up).
+% of theoretical bandwidth (*% peak*) = shortest possible time (minimum number of bytes / card bandwidth)
+/ measured time.
 
 ---
 
-## 2. Co jest inaczej niż w dokumentacji wstępnej
+## 2. Changes from the preliminary design
 
-Dokumentacja wstępna: [docs/dokumentacja_wstepna.pdf](docs/dokumentacja_wstepna.pdf).
+Preliminary design document (in Polish): [docs/dokumentacja_wstepna.pdf](docs/dokumentacja_wstepna.pdf).
 
-- **Druga macierz jest rzadka**, więc SpMM jest napisane od nowa: 4 warianty z punktu 7 zamiast bloków 32 × 8
-  z gęstą B.
-- **C jest gęste**, bo iloczyn rzadkich macierzy szybko się zagęszcza (A 1% × B 10% daje C wypełnione w 63%,
-  MC2·MR2 całe C), a gęste C liczy się w jednym przebiegu. Do pliku trafia w formacie COO. Koszt: pamięć
-  rośnie z n·p, więc bardzo duże i bardzo rzadkie C się nie zmieści.
-- **cuSPARSE w SpMM to SpGEMM** (rzadkie C), bo `cusparseSpMM` wymaga gęstej B.
-- **GFLOP/s w SpMM** liczone z liczby iloczynów a_ik·b_kj, a nie z 2·nnz·p (wzór dla gęstej B).
-- **Dane i wynik w plikach tekstowych** (tryb `file`, format niżej), do tego opcjonalny `paramB`
-  i uruchomienie bez argumentów (wszystkie testy).
+- **The second matrix is sparse**, so SpMM was rewritten from scratch: the 4 variants from section 7 instead of
+  32 × 8 blocks with a dense B.
+- **C is dense**, because a product of sparse matrices fills in quickly (A 1% × B 10% gives C 63% full,
+  MC2·MR2 gives a completely full C), and a dense C is computed in a single pass. It is written to the file in
+  COO format. Cost: memory grows with n·p, so a very large and very sparse C will not fit.
+- **cuSPARSE in SpMM is SpGEMM** (sparse C), because `cusparseSpMM` requires a dense B.
+- **GFLOP/s in SpMM** is computed from the number of products a_ik·b_kj, not from 2·nnz·p (the formula for a
+  dense B).
+- **Input and output in text files** (`file` mode, format below), plus an optional `paramB`
+  and running without arguments (all tests).
 
-### Format plików
+### File format
 
-Tekstowy, liczby rozdzielone przecinkami, indeksy od 0. Wynik jest zapisywany w tym samym formacie,
-z 4 miejscami po przecinku.
+Text, numbers separated by commas, 0-based indices. The result is written in the same format,
+with 4 decimal places.
 
 ```
-macierz (COO)                                  wektor
-5, 4, 7        <- wiersze, kolumny, niezera    4         <- liczba elementów
-0, 0, 1.0000   <- wiersz, kolumna, wartość     1.0000    <- kolejne elementy, zera też
+matrix (COO)                                   vector
+5, 4, 7        <- rows, columns, nonzeros      4         <- number of elements
+0, 0, 1.0000   <- row, column, value           1.0000    <- the elements, zeros included
 0, 3, -3.0000                                  2.0000
 ...                                            ...
 ```
 
-Niezera muszą być posortowane po wierszu, a w wierszu po kolumnie. Spacje i końce linii z Windowsa (CRLF)
-nie przeszkadzają. Zły plik jest odrzucany z komunikatem z numerem linii. Do pliku z C trafiają tylko
-elementy, które z 4 miejscami po przecinku nie są zerem.
+Nonzeros must be sorted by row, and within a row by column. Spaces and Windows line endings (CRLF)
+are fine. A malformed file is rejected with a message that gives the line number. The C file contains only
+elements that are not zero when rounded to 4 decimal places.
 
 ---
 
-## 3. Struktura projektu
+## 3. Project structure
 
 ```
 sparrow/
 ├── Makefile
 ├── README.md
-├── data/        example_A, x, B.csv - mały przykład, example_y, C.csv - jego wyniki policzone ręcznie,
-│                MC2, MR2, RND1, RND2.csv - macierze testowe
-├── docs/        dokumentacja_wstepna.pdf - dokumentacja wstępna,
-│                dokumentacja_finalna.pdf - ten dokument w PDF
-├── results/     rtx5070.txt, t4.txt - pełne wypisy ./sparrow na obu kartach
+├── data/        example_A, x, B.csv - small example, example_y, C.csv - its results computed by hand,
+│                MC2, MR2, RND1, RND2.csv - test matrices
+├── docs/        dokumentacja_wstepna.pdf - preliminary design (Polish),
+│                dokumentacja_finalna.pdf - this document as a PDF (Polish)
+├── results/     rtx5070.txt, t4.txt - full ./sparrow output on both cards
 └── src/
 ```
 
-Pliki w `src/` czyta się jak drogę danych: wygeneruj lub wczytaj → policz na CPU → skopiuj na GPU → nasze
-kernele i cuSPARSE → porównaj i zmierz → zapisz wynik.
+The files in `src/` read like the path the data takes: generate or load → compute on the CPU → copy to the
+GPU → our kernels and cuSPARSE → compare and time → save the result.
 
-| rola | pliki |
+| role | files |
 |---|---|
-| dane: formaty, konwersje, generator, pliki | `sparse_formats`, `matrix_generator`, `file_io` |
-| CPU: wynik referencyjny | `spmv_cpu`, `spmm_cpu` |
-| GPU: kopiowanie i nasze kernele | `cpu_gpu_transfer`, `spmv_gpu`, `spmm_gpu` |
-| biblioteka do porównania | `spmv_cusparse`, `spmm_cusparse` |
-| obsługa: zasoby GPU i błędy, pomiary, linia poleceń | `gpu_resources`, `benchmark`, `main` |
+| data: formats, conversions, generator, files | `sparse_formats`, `matrix_generator`, `file_io` |
+| CPU: reference result | `spmv_cpu`, `spmm_cpu` |
+| GPU: copying and our kernels | `cpu_gpu_transfer`, `spmv_gpu`, `spmm_gpu` |
+| library for comparison | `spmv_cusparse`, `spmm_cusparse` |
+| plumbing: GPU resources and errors, measurements, command line | `gpu_resources`, `benchmark`, `main` |
 
 ---
 
-## 4. Instrukcja użytkownika
+## 4. User guide
 
-### Na gpunode3
+### On gpunode3
 
-Sprawdzone na gpunode3 (Tesla T4, CUDA 12.6): `make` działa bez żadnych zmian, a pełny test przechodzi
-(wypis w `results/t4.txt`). Po skopiowaniu paczki na gpunode3:
+Tested on gpunode3, the faculty GPU server (Tesla T4, CUDA 12.6): `make` works without any changes and the
+full test suite passes (output in `results/t4.txt`). After copying the package to gpunode3:
 
 ```bash
-unzip nazwa_paczki.zip                  # rozpakowuje się do katalogu sparrow/
+unzip package_name.zip                  # unpacks into the sparrow/ directory
 cd sparrow
 make
-./sparrow                               # wszystkie testy
+./sparrow                               # all tests
 ```
 
-### Kompilacja w ogólności
+### Building in general
 
-Wymagania: karta NVIDIA, CUDA Toolkit (`nvcc`; cuSPARSE jest częścią toolkitu), `make`, g++. Nic nie jest
-pobierane z internetu.
+Requirements: an NVIDIA GPU, the CUDA Toolkit (`nvcc`; cuSPARSE is part of the toolkit), `make`, g++. Nothing
+is downloaded from the internet.
 
 ```bash
-make                                        # kompiluje pod kartę, na której jest uruchamiany (-arch=native)
-make NVCC=/usr/local/cuda-12.6/bin/nvcc     # gdy nvcc nie ma w PATH
+make                                        # compiles for the GPU it runs on (-arch=native)
+make NVCC=/usr/local/cuda-12.6/bin/nvcc     # when nvcc is not on PATH
 ```
 
-### Wywołanie
+### Usage
 
-Z katalogu projektu (ścieżki do `data/`):
+From the project directory (paths to `data/`):
 
 ```bash
-./sparrow                                                    # wszystkie testy (punkty 8 i 9)
-./sparrow operation format matrix_type n m param p [paramB]  # jedno uruchomienie na losowych danych
-./sparrow spmv format file A_file x_file y_file              # y = A·x z plików, wynik do y_file
-./sparrow spmm format file A_file B_file C_file              # C = A·B z plików, wynik do C_file
+./sparrow                                                    # all tests (sections 8 and 9)
+./sparrow operation format matrix_type n m param p [paramB]  # a single run on random data
+./sparrow spmv format file A_file x_file y_file              # y = A·x from files, result to y_file
+./sparrow spmm format file A_file B_file C_file              # C = A·B from files, result to C_file
 ```
 
-| argument | znaczenie |
+| argument | meaning |
 |---|---|
-| `operation` | `spmv` (y = A·x) albo `spmm` (C = A·B) |
-| `format` | `coo`, `csr`, `csc` albo `all`: które kernele (i cuSPARSE na tym samym formacie) |
-| `matrix_type` | `random`: `param` to gęstość, 0 < d ≤ 1; `banded`: `param` to półszerokość pasma k ≥ 0 (niezera tam, gdzie \|i - j\| ≤ k) |
-| `n m` | A ma n wierszy i m kolumn |
-| `p` | SpMM: B ma wymiary m × p; SpMV: nieużywane, podać 0 |
-| `paramB` | tylko SpMM, opcjonalnie: gęstość albo pasmo B (domyślnie takie jak A) |
-| `A_file`, `x_file`, `B_file` | pliki z danymi (format w punkcie 2) |
-| `y_file`, `C_file` | plik na wynik (tworzony albo nadpisywany): wynik naszego kernela sprawdzony z CPU |
+| `operation` | `spmv` (y = A·x) or `spmm` (C = A·B) |
+| `format` | `coo`, `csr`, `csc` or `all`: which kernels to run (and cuSPARSE on the same format) |
+| `matrix_type` | `random`: `param` is the density, 0 < d ≤ 1; `banded`: `param` is the band half-width k ≥ 0 (nonzeros where \|i - j\| ≤ k) |
+| `n m` | A has n rows and m columns |
+| `p` | SpMM: B is m × p; SpMV: unused, pass 0 |
+| `paramB` | SpMM only, optional: density or band of B (defaults to that of A) |
+| `A_file`, `x_file`, `B_file` | input files (format in section 2) |
+| `y_file`, `C_file` | output file (created or overwritten): the result of our kernel, checked against the CPU |
 
-Przykłady:
+Examples:
 
 ```bash
 ./sparrow spmv all banded 200000 200000 2 0
 ./sparrow spmm csr random 100000 1000 0.01 1000 0.1
 ./sparrow spmm all file data/RND1.csv data/RND2.csv C.csv
-./sparrow > wynik.txt                                        # zapis całego wypisu do pliku
+./sparrow > output.txt                                       # save the whole output to a file
 ```
 
-Przy błędnym wywołaniu program wypisuje, co jest nie tak, i poprawną składnię.
+On a wrong invocation the program prints what is wrong and the correct syntax.
 
-### Co wypisuje program
+### What the program prints
 
-Opis danych, czasy etapów (generowanie lub wczytanie, konwersje, CPU, kopiowanie na GPU i z powrotem, zapis
-do pliku), wynik sprawdzenia każdego wariantu z CPU i tabelę: czas, GFLOP/s, GB/s, % przepustowości
-teoretycznej, przyspieszenie względem CPU.
+A description of the data, the time of each stage (generating or loading, conversions, CPU, copying to the GPU
+and back, writing the file), the result of checking each variant against the CPU, and a table: time, GFLOP/s,
+GB/s, % of theoretical bandwidth, speedup over the CPU.
 
-### Poprawność, błędy, limity
+### Correctness, errors, limits
 
-- Wynik każdego wariantu jest porównywany z CPU z małą tolerancją (GPU sumuje w innej kolejności). Wartości
-  to `float` (ok. 7 cyfr), więc przy wynikach rzędu tysięcy 4. miejsce po przecinku jest na granicy dokładności.
-- Każde wywołanie CUDA i cuSPARSE jest sprawdzane; przy błędzie program wypisuje, gdzie wystąpił, zwalnia
-  całą pamięć GPU i kończy działanie.
-- Program odrzuca z komunikatem generowane A albo B z ponad 200M niezer (ok. 6 GB) i gęste C z ponad 250M
-  elementów (1 GB, także dla danych z plików), żeby za duże dane nie wywróciły go w połowie.
+- The result of every variant is compared with the CPU within a small tolerance (the GPU sums in a different
+  order). Values are `float` (about 7 digits), so for results in the thousands the 4th decimal place is at the
+  limit of precision.
+- Every CUDA and cuSPARSE call is checked; on an error the program prints where it happened, frees all GPU
+  memory and exits.
+- The program rejects, with a message, a generated A or B with more than 200M nonzeros (about 6 GB) and a dense
+  C with more than 250M elements (1 GB, also for data from files), so that data that is too large does not crash
+  it halfway through.
 
 ---
 
-## 5. Formaty
+## 5. Formats
 
-Każdy format to kilka osobnych tablic (*Structure of Arrays*). Ten sam układ ma cuSPARSE, więc dostaje nasze
-tablice bez kopiowania. Indeksy `int`, wartości `float`. Przykład: `data/example_A.csv` (5 × 4, wiersz 3 pusty):
+Each format is a few separate arrays (*Structure of Arrays*). cuSPARSE uses the same layout, so it gets our
+arrays without copying. Indices are `int`, values are `float`. Example: `data/example_A.csv` (5 × 4, row 3 empty):
 
 ```
         [ 1.0   .    .  -3.0 ]
@@ -190,59 +198,60 @@ tablice bez kopiowania. Indeksy `int`, wartości `float`. Przykład: `data/examp
         [  .    .    .    .  ]
         [  .  -1.0   .   5.0 ]
 
-COO  row     = 0 0 1 2 2 4 4         jedna trójka (wiersz, kolumna, wartość) na niezero,
-     col     = 0 3 2 0 1 1 3         posortowane po wierszu
+COO  row     = 0 0 1 2 2 4 4         one triple (row, column, value) per nonzero,
+     col     = 0 3 2 0 1 1 3         sorted by row
      val     = 1 -3 2 1.5 4 -1 5
 
-CSR  row_ptr = 0 2 3 5 5 7           wiersz i to pozycje row_ptr[i] .. row_ptr[i+1]-1
+CSR  row_ptr = 0 2 3 5 5 7           row i is positions row_ptr[i] .. row_ptr[i+1]-1
      col     = 0 3 2 0 1 1 3
      val     = 1 -3 2 1.5 4 -1 5
 
-CSC  col_ptr = 0 2 4 5 7             to samo, ale kolumnami
+CSC  col_ptr = 0 2 4 5 7             the same, but by columns
      row     = 0 2 2 4 1 0 4
      val     = 1 1.5 4 -1 2 -3 5
 ```
 
 ---
 
-## 6. Kernele SpMV
+## 6. SpMV kernels
 
-| wariant | podział pracy | plus | minus |
+| variant | work distribution | pro | con |
 |---|---|---|---|
-| COO | wątek na niezero, `atomicAdd(&y[row], val * x[col])` | praca podzielona idealnie równo, niezależnie od długości wierszy | każde niezero to `atomicAdd`; przy długim wierszu wiele wątków czeka na ten sam y[i] |
-| CSR scalar | wątek na wiersz, ta sama pętla co na CPU | bez `atomicAdd` (każdy wątek pisze swój y[i]); świetny dla krótkich wierszy | sąsiednie wątki czytają odległe adresy (brak coalescingu); warp czeka na najdłuższy wiersz |
-| CSR vector | warp na wiersz: wątek l bierze niezera l, l+32, l+64..., na końcu suma 32 wyników przez `__shfl_down_sync` | warp czyta 32 sąsiednie niezera naraz, bez `atomicAdd` | przy wierszu krótszym niż 32 większość wątków nie ma pracy |
-| CSC | wątek na kolumnę: czyta x[c] raz i dla każdego niezera kolumny robi `atomicAdd` do y[row] | x czytane raz i po kolei | `atomicAdd` i odczyty niełączone; mało wątków, gdy kolumn jest mało |
+| COO | one thread per nonzero, `atomicAdd(&y[row], val * x[col])` | work split perfectly evenly, regardless of row lengths | every nonzero is an `atomicAdd`; with a long row many threads wait for the same y[i] |
+| CSR scalar | one thread per row, the same loop as on the CPU | no `atomicAdd` (each thread writes its own y[i]); great for short rows | neighbouring threads read distant addresses (no coalescing); the warp waits for the longest row |
+| CSR vector | one warp per row: thread l takes nonzeros l, l+32, l+64..., and at the end the 32 partial results are summed with `__shfl_down_sync` | the warp reads 32 neighbouring nonzeros at once, no `atomicAdd` | when a row is shorter than 32, most threads have no work |
+| CSC | one thread per column: reads x[c] once and does an `atomicAdd` to y[row] for every nonzero in the column | x is read once and in order | `atomicAdd` and uncoalesced reads; few threads when there are few columns |
 
-Bloki po 256 wątków. W COO i CSC y jest zerowane przed każdym uruchomieniem, a zerowanie wlicza się do czasu.
+Blocks of 256 threads. In COO and CSC, y is zeroed before every run, and the zeroing counts towards the time.
 
 ---
 
-## 7. Kernele SpMM
+## 7. SpMM kernels
 
-A i B rzadkie, C gęste. Liczymy algorytmem [Gustavsona](https://doi.org/10.1145/355791.355796): wiersz i
-macierzy C to suma wierszy B ważonych niezerami wiersza i macierzy A, C[i][:] = Σ_k a_ik · B[k][:]. To SpMV,
-w którym zamiast liczby x[k] jest cały rzadki wiersz k macierzy B. Kto niesie cały wiersz B (albo kolumnę A),
-dostaje warp, a 32 wątki dzielą go jak w CSR vector.
+A and B are sparse, C is dense. We use [Gustavson's](https://doi.org/10.1145/355791.355796) algorithm: row i
+of C is the sum of rows of B weighted by the nonzeros of row i of A, C[i][:] = Σ_k a_ik · B[k][:]. It is SpMV
+in which the number x[k] is replaced by the whole sparse row k of B. Whoever carries a whole row of B (or a
+column of A) gets a warp, and its 32 threads split it as in CSR vector.
 
-| wariant | podział pracy | plus | minus |
+| variant | work distribution | pro | con |
 |---|---|---|---|
-| COO | warp na niezero a_ik; wątki dzielą wiersz k macierzy B, szukany binarnie (COO nie ma `row_ptr`) | równy podział pracy, najwięcej warpów | `atomicAdd` do C i wyszukiwanie w B |
-| CSR scalar | wątek na wiersz i, pętle jak na CPU | prosty, bez `atomicAdd` | jeden wątek liczy cały wiersz C: brak coalescingu, mało wątków |
-| CSR vector | warp na wiersz i; kolejne a_ik po kolei, wątki dzielą wiersz k macierzy B | odczyty łączone, bez `atomicAdd` (wiersz i pisze tylko ten warp) | krótkie wiersze B zostawiają wątki bez pracy |
-| CSC | warp na niezero b_kj, liczymy kolumnami: C[:,j] = Σ_k b_kj · A[:,k]; wątki dzielą kolumnę k macierzy A | lustro COO, równy podział pracy | `atomicAdd` i zapisy w dół kolumny C, rozrzucone po wierszach |
+| COO | one warp per nonzero a_ik; the threads split row k of B, found with binary search (COO has no `row_ptr`) | even work split, the most warps | `atomicAdd` to C and the search in B |
+| CSR scalar | one thread per row i, loops as on the CPU | simple, no `atomicAdd` | one thread computes a whole row of C: no coalescing, few threads |
+| CSR vector | one warp per row i; consecutive a_ik one after another, the threads split row k of B | coalesced reads, no `atomicAdd` (row i is written only by this warp) | short rows of B leave threads without work |
+| CSC | one warp per nonzero b_kj, computing by columns: C[:,j] = Σ_k b_kj · A[:,k]; the threads split column k of A | mirror image of COO, even work split | `atomicAdd` and writes down a column of C, scattered across rows |
 
 ---
 
-## 8. Testy na plikach z data/
+## 8. Tests on the files in data/
 
-Czasy w tej i następnej sekcji to RTX 5070 w ms; pogrubiony jest najkrótszy czas w wierszu. Te same testy
-na Tesli T4 (gpunode3) są opisane w obserwacjach w punkcie 9, a pełne wypisy z obu kart leżą w `results/`.
+Times in this and the next section are for the RTX 5070, in ms; the shortest time in each row is in bold. The
+same tests on the Tesla T4 (gpunode3) are described in the observations in section 9, and the full output from
+both cards is in `results/`.
 
-### Mały przykład
+### Small example
 
-A z punktu 5, x = (1, 2, 3, 4), B 4 × 3, wyniki policzone ręcznie. Wiersz C to suma wierszy B ważonych
-niezerami wiersza A, np. wiersz 0: 1·(1, 2, 0) − 3·(2, 0, −1) = (−5, 2, 3).
+A from section 5, x = (1, 2, 3, 4), B is 4 × 3, results computed by hand. A row of C is the sum of rows of B
+weighted by the nonzeros of that row of A, e.g. row 0: 1·(1, 2, 0) − 3·(2, 0, −1) = (−5, 2, 3).
 
 ```
                                      y = A·x = (-11, 6, 9.5, 0, 18)
@@ -267,123 +276,125 @@ mkdir -p results
 ./sparrow spmm all file data/RND1.csv data/RND2.csv results/RND1_RND2.csv
 ```
 
-| iloczyn (niezera w pliku C) | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
+| product (nonzeros in the C file) | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
 |---|---|---|---|---|---|---|
-| MC2·MR2 (1 048 576, całe C) | 0,36 | **0,013** | 0,280 | 0,014 | 0,031 | 0,525 |
-| MR2·MC2 (1) | 0,10 | **0,008** | 0,172 | 0,191 | **0,008** | 0,127 |
-| RND1·RND2 (96 726, 9%) | 0,19 | 0,021 | 0,081 | **0,012** | 0,015 | 0,175 |
+| MC2·MR2 (1,048,576, all of C) | 0.36 | **0.013** | 0.280 | 0.014 | 0.031 | 0.525 |
+| MR2·MC2 (1) | 0.10 | **0.008** | 0.172 | 0.191 | **0.008** | 0.127 |
+| RND1·RND2 (96,726, 9%) | 0.19 | 0.021 | 0.081 | **0.012** | 0.015 | 0.175 |
 
-- **MC2·MR2** (kolumna razy wiersz): dwie macierze po 1024 niezera dają C w całości gęste, każdy element 3,75.
-  CSR scalar jest 20× wolniejszy od CSR vector, bo jeden wątek pisze cały wiersz C.
-- **MR2·MC2** (wiersz razy kolumna): wszystkie 1024 iloczyny trafiają do jednego C[2][2] = 3840. CSR liczy ten
-  jeden wiersz jednym wątkiem albo warpem, a COO i CSC rozkładają go na 1024 warpy i są ok. 20× szybsze, mimo
-  `atomicAdd` do jednego adresu. Przy nierównych wierszach wygrywa podział po niezerach.
-- **RND1·RND2:** w 3 polach C iloczyny się znoszą i suma wychodzi 0, więc plik ma 96 726 niezer. cuSPARSE
-  w wypisie podaje 96 729, bo liczy każde pole, do którego trafił jakiś iloczyn, także te z sumą 0.
+- **MC2·MR2** (column times row): two matrices with 1024 nonzeros each give a completely dense C, every element
+  3.75. CSR scalar is 20× slower than CSR vector, because a single thread writes a whole row of C.
+- **MR2·MC2** (row times column): all 1024 products land in a single C[2][2] = 3840. CSR computes this one row
+  with a single thread or warp, while COO and CSC spread it over 1024 warps and are about 20× faster, despite the
+  `atomicAdd` to a single address. With uneven rows, splitting work by nonzeros wins.
+- **RND1·RND2:** in 3 entries of C the products cancel out and the sum is 0, so the file has 96,726 nonzeros.
+  cuSPARSE reports 96,729 in the output, because it counts every entry that received any product, including
+  those that sum to 0.
 
-Pliki wyników z RTX 5070 i T4 są identyczne co do bajtu, a niezależny rachunek na ułamkach w Pythonie zgadza
-się z nimi co do każdego elementu.
+The result files from the RTX 5070 and the T4 are byte-for-byte identical, and an independent computation with
+exact fractions in Python agrees with them on every element.
 
 ---
 
-## 9. Testy na danych generowanych
+## 9. Tests on generated data
 
-Karty: RTX 5070 (48 SM, 672 GB/s, L2 48 MB, CUDA 13.0) i Tesla T4 na gpunode3 (40 SM, 320 GB/s, L2 4 MB,
-CUDA 12.6). CPU jednowątkowe. W tabelach RTX 5070; pełne wypisy (GFLOP/s, GB/s, % peak, wszystkie etapy):
-`results/rtx5070.txt` i `results/t4.txt`. Wszystkie 127 sprawdzeń przechodzi na obu kartach.
+Cards: RTX 5070 (48 SMs, 672 GB/s, 48 MB L2, CUDA 13.0) and Tesla T4 on gpunode3 (40 SMs, 320 GB/s, 4 MB L2,
+CUDA 12.6). Single-threaded CPU. The tables show the RTX 5070; full output (GFLOP/s, GB/s, % peak, all stages):
+`results/rtx5070.txt` and `results/t4.txt`. All 127 checks pass on both cards.
 
-cuSPARSE uruchamiamy na naszych tablicach w każdym formacie (w wypisie: cuSPARSE COO, CSR, CSC); w tabelach
-SpMV jest wersja na CSR. W SpMM cuSPARSE to SpGEMM, który daje rzadkie C.
+cuSPARSE is run on our arrays in every format (in the output: cuSPARSE COO, CSR, CSC); the SpMV tables show the
+CSR version. In SpMM, cuSPARSE is SpGEMM, which produces a sparse C.
 
-> **Uwaga do porównania z cuSPARSE.** Nasze macierze są regularne (podobne długości wierszy), czyli to łatwy
-> przypadek dla prostych kerneli, a w SpMV wszyscy dochodzimy do tej samej ściany przepustowości. Na macierzach
-> z kilkoma bardzo długimi wierszami wygrałby najpewniej cuSPARSE, który dzieli pracę według liczby niezer.
+> **A note on the comparison with cuSPARSE.** Our matrices are regular (rows of similar length), which is the
+> easy case for simple kernels, and in SpMV everyone hits the same bandwidth wall. On matrices with a few very
+> long rows, cuSPARSE, which splits work by the number of nonzeros, would most likely win.
 
-**SpMV, A losowa 500 000 × 500 000**
+**SpMV, random A, 500,000 × 500,000**
 
-| niezer / wiersz | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
+| nonzeros / row | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
 |---|---|---|---|---|---|---|
-| 3 | 3,5 | 0,039 | **0,035** | 0,167 | 0,036 | 0,057 |
-| 9 | 5,0 | 0,143 | 0,111 | 0,179 | **0,109** | 0,152 |
-| 17 | 6,6 | 0,367 | 0,223 | 0,258 | **0,205** | 0,250 |
-| 33 | 10,5 | 1,101 | 0,491 | **0,374** | 0,433 | 0,478 |
-| 65 | 18,5 | 3,190 | 1,083 | **0,699** | 0,932 | 0,931 |
+| 3 | 3.5 | 0.039 | **0.035** | 0.167 | 0.036 | 0.057 |
+| 9 | 5.0 | 0.143 | 0.111 | 0.179 | **0.109** | 0.152 |
+| 17 | 6.6 | 0.367 | 0.223 | 0.258 | **0.205** | 0.250 |
+| 33 | 10.5 | 1.101 | 0.491 | **0.374** | 0.433 | 0.478 |
+| 65 | 18.5 | 3.190 | 1.083 | **0.699** | 0.932 | 0.931 |
 
-**SpMV, A pasmowa 500 000 × 500 000, półszerokość pasma k**
+**SpMV, banded A, 500,000 × 500,000, band half-width k**
 
-| k (niezer / wiersz) | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
+| k (nonzeros / row) | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
 |---|---|---|---|---|---|---|
-| 1 (3) | 0,6 | 0,014 | **0,010** | 0,149 | **0,010** | 0,018 |
-| 4 (9) | 1,7 | 0,103 | **0,019** | 0,148 | 0,024 | 0,066 |
-| 8 (17) | 3,4 | 0,297 | 0,132 | 0,304 | 0,133 | **0,126** |
-| 16 (33) | 5,3 | 0,835 | 0,247 | 0,363 | 0,267 | **0,237** |
-| 32 (65) | 11,2 | 2,271 | 0,576 | 0,462 | 0,662 | **0,416** |
+| 1 (3) | 0.6 | 0.014 | **0.010** | 0.149 | **0.010** | 0.018 |
+| 4 (9) | 1.7 | 0.103 | **0.019** | 0.148 | 0.024 | 0.066 |
+| 8 (17) | 3.4 | 0.297 | 0.132 | 0.304 | 0.133 | **0.126** |
+| 16 (33) | 5.3 | 0.835 | 0.247 | 0.363 | 0.267 | **0.237** |
+| 32 (65) | 11.2 | 2.271 | 0.576 | 0.462 | 0.662 | **0.416** |
 
-**SpMM, A 100 000 × 1000 (1M niezer) × B losowa 1000 × 1000**
+**SpMM, A 100,000 × 1000 (1M nonzeros) × random B 1000 × 1000**
 
-| B: niezer / wiersz (wypełnienie C) | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
+| B: nonzeros / row (fill of C) | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
 |---|---|---|---|---|---|---|
-| 1 (1%) | 30 | 1,46 | 1,05 | 0,98 | 1,03 | **0,23** |
-| 10 (10%) | 48 | 1,95 | 4,79 | **1,82** | 3,90 | 2,09 |
-| 100 (63%) | 78 | 2,93 | 21,35 | **2,49** | 5,77 | 33,70 |
+| 1 (1%) | 30 | 1.46 | 1.05 | 0.98 | 1.03 | **0.23** |
+| 10 (10%) | 48 | 1.95 | 4.79 | **1.82** | 3.90 | 2.09 |
+| 100 (63%) | 78 | 2.93 | 21.35 | **2.49** | 5.77 | 33.70 |
 
-**SpMM, A i B pasmowe 10 000 × 10 000**
+**SpMM, banded A and B, 10,000 × 10,000**
 
-| k (wypełnienie C) | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
+| k (fill of C) | CPU | COO | CSR scalar | CSR vector | CSC | cuSPARSE |
 |---|---|---|---|---|---|---|
-| 1 (0,05%) | 23 | 0,72 | 0,68 | 0,65 | 0,71 | **0,13** |
-| 8 (0,3%) | 25 | 0,97 | 0,73 | 0,66 | 0,86 | **0,25** |
-| 32 (1,3%) | 37 | 1,88 | 2,39 | **0,95** | 2,60 | 4,64 |
+| 1 (0.05%) | 23 | 0.72 | 0.68 | 0.65 | 0.71 | **0.13** |
+| 8 (0.3%) | 25 | 0.97 | 0.73 | 0.66 | 0.86 | **0.25** |
+| 32 (1.3%) | 37 | 1.88 | 2.39 | **0.95** | 2.60 | 4.64 |
 
-**Obserwacje**
+**Observations**
 
-1. **GPU vs CPU.** Najlepszy nasz kernel jest 20-100× szybszy od CPU, ale kopiowanie trwa dłużej niż liczenie:
-   wysłanie A (CSR) na GPU to 20-100 czasów SpMV, a pobranie gęstego C (400 MB) ok. 180 ms. GPU opłaca się, gdy
-   dane zostają na karcie na wiele operacji.
-2. **Scalar vs vector.** Przy krótkich wierszach wygrywa wątek na wiersz (CSR scalar, tu też CSC), przy długich
-   CSR vector: przy 3 niezerach CSR vector jest 5× wolniejszy, bo 29 z 32 wątków nie ma pracy. Granica leży
-   w okolicy rozmiaru warpu: 17-33 niezer na wiersz dla macierzy losowych, 33-65 dla pasmowych (ten sam
-   wniosek co u Bella i Garlanda).
-3. **Pasmo.** Przy 17-65 niezerach na wiersz macierz pasmowa jest zwykle 1,2-2,2× szybsza od losowej, bo sąsiednie wiersze czytają te same
-   elementy x z cache. Przy k ≤ 4 cała mieści się w 48 MB L2 i program pokazuje ponad 100% peak.
-4. **SpMM vs cuSPARSE.** Gdy iloczynów jest mało, cuSPARSE jest 2,5-5× szybszy; gdy dużo, wygrywamy my (B 100
-   na wiersz: 13×). Nasze kernele mają podłogę ok. 0,7 ms (zerowanie 400 MB gęstego C), ale iloczyn jest tani,
-   bo jego miejsce w C znamy od razu. cuSPARSE każdy iloczyn scala z rzadkim wierszem wyniku, więc przegrywa
-   nawet przy C wypełnionym w 1,3% (k = 32: 4,64 ms przy naszych 0,95 ms).
-5. **T4 (gpunode3).** Wszystko jest wolniejsze, a różnice między kartami biorą się głównie z 12× mniejszego L2
-   (4 MB zamiast 48 MB):
-   - kernele z odczytami łączonymi (CSR vector przy długich wierszach, cuSPARSE) są ok. 2-3,5× wolniejsze, czyli
-     trochę więcej niż stosunek przepustowości (2,1×);
-   - te z rozrzuconym dostępem tracą dużo więcej: CSC przy 65 niezerach na wiersz trwa 17,5 ms przy 2,2 ms
-     CSR vector, a granica scalar / vector przesuwa się na 9-17 niezer;
-   - w SpMM z losową B (10 i 100 na wiersz) najlepszy z naszych jest COO, przy 100 2,3× szybszy od CSR vector.
-     Najpewniej CSR vector, który robi `+=` (czyta C), czeka na wiersze C niemieszczące się w L2, a `atomicAdd`
-     w COO idzie do pamięci bez czekania (nie sprawdzaliśmy tego profilerem);
-   - na macierzach z `data/` najszybsze są te same warianty co na RTX.
+1. **GPU vs CPU.** Our best kernel is 20–100× faster than the CPU, but copying takes longer than computing:
+   sending A (CSR) to the GPU costs 20–100 SpMV runs, and downloading the dense C (400 MB) about 180 ms. The GPU
+   pays off when the data stays on the card for many operations.
+2. **Scalar vs vector.** With short rows, one thread per row wins (CSR scalar, and here CSC too); with long rows,
+   CSR vector wins: at 3 nonzeros per row CSR vector is 5× slower, because 29 of 32 threads have no work. The
+   crossover is around the warp size: 17–33 nonzeros per row for random matrices, 33–65 for banded ones (the
+   same conclusion as Bell and Garland).
+3. **Band.** At 17–65 nonzeros per row, a banded matrix is usually 1.2–2.2× faster than a random one, because
+   neighbouring rows read the same elements of x from cache. At k ≤ 4 the whole matrix fits in the 48 MB L2 and
+   the program reports more than 100% of peak.
+4. **SpMM vs cuSPARSE.** When there are few products, cuSPARSE is 2.5–5× faster; when there are many, we win
+   (B with 100 per row: 13×). Our kernels have a floor of about 0.7 ms (zeroing the 400 MB dense C), but each
+   product is cheap, because its position in C is known immediately. cuSPARSE merges every product into a sparse
+   result row, so it loses even when C is only 1.3% full (k = 32: 4.64 ms vs our 0.95 ms).
+5. **T4 (gpunode3).** Everything is slower, and the differences between the cards come mainly from the 12×
+   smaller L2 (4 MB instead of 48 MB):
+   - kernels with coalesced reads (CSR vector with long rows, cuSPARSE) are about 2–3.5× slower, i.e. a bit more
+     than the bandwidth ratio (2.1×);
+   - those with scattered access lose much more: CSC at 65 nonzeros per row takes 17.5 ms vs 2.2 ms for CSR
+     vector, and the scalar / vector crossover moves to 9–17 nonzeros;
+   - in SpMM with a random B (10 and 100 per row) our best variant is COO, at 100 per row 2.3× faster than CSR
+     vector. Most likely CSR vector, which does `+=` (reads C), waits for rows of C that do not fit in L2, while
+     the `atomicAdd` in COO goes to memory without waiting (we did not verify this with a profiler);
+   - on the matrices from `data/` the fastest variants are the same as on the RTX.
 
 ---
 
-## 10. Podsumowanie
+## 10. Summary
 
-**Poprawność.** `./sparrow` to 127 sprawdzeń z CPU na 21 zestawach danych, w tym pliki z `data/` i przypadki
-brzegowe (pusty wiersz, macierze niekwadratowe, C całe gęste albo z jednym niezerem). Wszystkie przechodzą
-na RTX 5070 i na T4, a `compute-sanitizer` nie pokazuje błędów pamięci ani wycieków.
+**Correctness.** `./sparrow` runs 127 checks against the CPU on 21 data sets, including the files from `data/`
+and edge cases (an empty row, non-square matrices, C completely dense or with a single nonzero). All of them pass
+on the RTX 5070 and on the T4, and `compute-sanitizer` reports no memory errors or leaks.
 
-**Wydajność.** Kernele to wersje podstawowe: SpMV według Bella i Garlanda, SpMM to ta sama logika na rzadkiej B.
-Najlepsze nasze SpMV wykorzystują na RTX ok. 55-85% przepustowości pamięci, cuSPARSE do 95%. Ponieważ SpMV jest
-memory-bound, cuSPARSE na regularnych macierzach nie może być od nas dużo szybszy. W SpMM wygrywamy, gdy
-iloczynów jest dużo, a przegrywamy, gdy jest ich mało.
+**Performance.** The kernels are the basic versions: SpMV following Bell and Garland, SpMM is the same logic on
+a sparse B. Our best SpMV kernels reach about 55–85% of memory bandwidth on the RTX, cuSPARSE up to 95%. Since
+SpMV is memory-bound, cuSPARSE cannot be much faster than us on regular matrices. In SpMM we win when there are
+many products and lose when there are few.
 
 ---
 
-## 11. Źródła
+## 11. References
 
-- K. Kaczmarski, *Procesory graficzne w zastosowaniach obliczeniowych*, slajdy do wykładu, MiNI PW,
-  semestr zimowy 2026/2027.
+- K. Kaczmarski, *Procesory graficzne w zastosowaniach obliczeniowych* (GPUs in computing applications), lecture
+  slides, MiNI, Warsaw University of Technology, winter semester 2026/2027.
 - N. Bell, M. Garland, *Implementing Sparse Matrix-Vector Multiplication on Throughput-Oriented Processors*,
   SC'09, 2009.
 - F. G. Gustavson, *Two Fast Algorithms for Sparse Matrices: Multiplication and Permuted Transposition*,
   ACM TOMS 4(3), 1978: https://doi.org/10.1145/355791.355796
-- W. Hwu, D. Kirk, I. El Hajj, *Programming Massively Parallel Processors*, wyd. 5, rozdz. *Sparse matrix
+- W. Hwu, D. Kirk, I. El Hajj, *Programming Massively Parallel Processors*, 5th ed., chapter *Sparse matrix
   computation*.
 - NVIDIA, *cuSPARSE Library*: https://docs.nvidia.com/cuda/cusparse/
